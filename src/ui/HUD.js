@@ -7,13 +7,14 @@ export class HUD {
       objective: document.getElementById('objective'),
       keys: document.getElementById('keys'),
       prompt: document.getElementById('prompt'),
+      promptAction: document.getElementById('prompt-action'),
       toast: document.getElementById('toast'),
       flash: document.getElementById('flash'),
       vignette: document.getElementById('vignette'),
       grain: document.getElementById('grain'),
       noteOverlay: document.getElementById('note-overlay'),
       noteText: document.getElementById('note-text'),
-      scareFace: document.getElementById('scare-face'),
+      captureFade: document.getElementById('capture-fade'),
       batteryFill: document.getElementById('battery-fill'),
       battery: document.getElementById('battery'),
       burn: document.getElementById('burn'),
@@ -37,8 +38,8 @@ export class HUD {
   }
 
   show() { this.el.hud.classList.remove('hidden'); }
-  dispose() { clearInterval(this.grainTimer); clearTimeout(this.toastTimer); this.hide(); }
-  hide() { this.el.hud.classList.add('hidden'); }
+  dispose() { clearInterval(this.grainTimer); clearTimeout(this.toastTimer); this.setCaptureFade(0); this.hide(); }
+  hide() { this.setPrompt(null); this.el.hud.classList.add('hidden'); }
 
   setObjective(text) { this.el.objective.textContent = text; }
 
@@ -70,9 +71,8 @@ export class HUD {
   setPrompt(text) {
     if (text === this.promptText) return;
     this.promptText = text;
-    if (!text) { this.el.prompt.classList.add('hidden'); return; }
-    this.el.prompt.classList.remove('hidden');
-    this.el.prompt.innerHTML = `<kbd>E</kbd>${text}`;
+    if (text) this.el.promptAction.textContent = text;
+    this.el.prompt.classList.toggle('visible', Boolean(text));
   }
 
   showPerformance(show) { this.el.performance.classList.toggle('hidden', !show); }
@@ -112,10 +112,15 @@ export class HUD {
   hideNote() { this.el.noteOverlay.classList.add('hidden'); }
   get noteOpen() { return !this.el.noteOverlay.classList.contains('hidden'); }
 
-  jumpscare(faceURL) {
-    this.el.scareFace.querySelector('img').src = faceURL;
-    this.el.scareFace.classList.remove('hidden');
+  clearScareEffects() {
+    this.setDanger(false);
+    this.el.flash.style.opacity = 0;
+    document.body.classList.remove('shake');
   }
 
-  hideJumpscare() { this.el.scareFace.classList.add('hidden'); }
+  setCaptureFade(amount) {
+    if (amount === this.captureFade) return;
+    this.captureFade = amount;
+    this.el.captureFade.style.opacity = amount;
+  }
 }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ZONES, BOUNDS } from '../world/House.js';
 
 const APPARITION_INTERVAL = 5;
+const APPARITION_CLEARANCE = 0.34;
 const HALL_GLIMPSES = [
   [-8.65, 0.5, -0.7, 0], [8.65, 0.5, 0.7, 0], [-0.5, -2.1, 0.45, -0.38],
   [-7.25, 1.45, -0.52, 0], [5.9, 1.45, 0.52, 0],
@@ -41,6 +42,10 @@ export class ScareDirector {
     this.direction = new THREE.Vector3();
     this.spawn = new THREE.Vector3();
     this.destination = new THREE.Vector3();
+    this.pathBox = new THREE.Box3();
+    this.pathRay = new THREE.Ray();
+    this.pathEnd = new THREE.Vector3();
+    this.pathHit = new THREE.Vector3();
 
     this.triggers = [
       { id: 'living', zone: ZONES.living, run: () => this._livingRoom() },
@@ -55,8 +60,12 @@ export class ScareDirector {
 
   _livingRoom() {
     const { audio } = this.game;
-    setTimeout(() => audio.thump(0.5), 700);
-    setTimeout(() => audio.whisper(-0.7), 1800);
+    setTimeout(() => {
+      if (this.game.state === 'playing') audio.thump(0.5);
+    }, 700);
+    setTimeout(() => {
+      if (this.game.state === 'playing') audio.whisper(-0.7);
+    }, 1800);
   }
 
   _hallway() {
@@ -126,26 +135,68 @@ export class ScareDirector {
   }
 
   _findApparitionPosition(event) {
-    const { camera, house, scene } = this.game;
+    const { camera, scene } = this.game;
     camera.updateMatrixWorld();
     scene.updateMatrixWorld();
-    const colliders = house.getColliders();
     for (const [x, z, dx, dz] of event.positions) {
       const distance = Math.hypot(camera.position.x - x, camera.position.z - z);
       if (distance < 1.65 || distance > 10) continue;
-      if (colliders.some(box => x > box.minX - 0.25 && x < box.maxX + 0.25 &&
-          z > box.minZ - 0.25 && z < box.maxZ + 0.25)) continue;
+
       if (!this._hasClearView(x, z, 1.62) || !this._hasClearView(x, z, 2.58)) continue;
       this.spawn.set(x, 0, z);
+      if (this._apparitionPathBlocked(this.spawn, this.spawn)) continue;
       this.destination.set(x + dx, 0, z + dz);
+      if (this._apparitionPathBlocked(this.spawn, this.destination)) this.destination.copy(this.spawn);
       return true;
+    }
+    return false;
+  }
+
+  _pathHits(box, start, end, inverse) {
+    const ray = this.pathRay;
+    ray.origin.set(start.x, 1.62, start.z);
+    this.pathEnd.set(end.x, 1.62, end.z);
+    if (inverse) {
+      ray.origin.applyMatrix4(inverse);
+      this.pathEnd.applyMatrix4(inverse);
+    }
+    if (box.containsPoint(ray.origin)) return true;
+    ray.direction.subVectors(this.pathEnd, ray.origin);
+    if (ray.direction.lengthSq() === 0) return false;
+    return ray.intersectBox(box, this.pathHit) !== null &&
+      ray.origin.distanceToSquared(this.pathHit) <= ray.direction.lengthSq();
+  }
+
+  _apparitionPathBlocked(start, end, doorsOnly = false) {
+    const { house } = this.game;
+    const area = this.pathBox;
+    const clearance = APPARITION_CLEARANCE;
+    if (!doorsOnly) {
+      for (const box of house.staticColliders) {
+        area.min.set(box.minX - clearance, 0, box.minZ - clearance);
+        area.max.set(box.maxX + clearance, 3, box.maxZ + clearance);
+        if (this._pathHits(area, start, end)) return true;
+      }
+    }
+    for (const door of house.doors) {
+      area.copy(door.mesh.geometry.boundingBox).expandByScalar(clearance);
+      if (this._pathHits(area, start, end, door.interactionInverse)) return true;
     }
     return false;
   }
 
   _updateApparitions(playerPos) {
     const { ghost, player, hud, chaseActive } = this.game;
-    if (ghost.mode !== 'apparition') this.activeApparition = null;
+    if (ghost.mode !== 'apparition') {
+      this.activeApparition = null;
+    } else {
+      const position = ghost.group.position;
+      ghost.group.visible = !this._apparitionPathBlocked(position, position, true);
+      if (this._apparitionPathBlocked(position, ghost.apparitionEnd, true)) {
+        ghost.apparitionStart.copy(position);
+        ghost.apparitionEnd.copy(position);
+      }
+    }
     const free = !this.activeApparition && this.time >= this.quietUntil;
     const checkView = this.time >= this.nextViewCheck;
     for (let i = 0; i < this.pending.length; i++) {
@@ -175,7 +226,7 @@ export class ScareDirector {
 
   onRendered() {
     const event = this.activeApparition;
-    if (event?.cue && this.game.ghost.mode === 'apparition') {
+    if (event?.cue && this.game.ghost.mode === 'apparition' && this.game.ghost.group.visible) {
       event.cue();
       event.cue = null;
     }

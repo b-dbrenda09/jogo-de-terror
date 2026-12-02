@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visualiza&ccedil;&atilde;o da captura</title>
+<style>
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto minmax(0, 1fr); background: #111111; color: #efefef; font: 16px system-ui; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; }
+  button { color: inherit; background: #242424; border: 1px solid #737373; padding: 7px 12px; cursor: pointer; }
+  button[aria-pressed="true"] { background: #535353; }
+  canvas { display: block; width: 100%; height: 100%; min-height: 0; }
+</style>
+<nav aria-label="Visualiza&ccedil;&atilde;o da captura">
+  <button data-angle="0" aria-pressed="true">Frente</button>
+  <button data-angle="45" aria-pressed="false">45&deg;</button>
+  <button data-angle="90" aria-pressed="false">Perfil</button>
+  <button id="animate" aria-pressed="false">Reproduzir captura</button>
+  <button data-event="chase" aria-pressed="false">Persegui&ccedil;&atilde;o</button>
+  <button data-event="stalk" aria-pressed="false">Espreita</button>
+  <button data-event="hallway" aria-pressed="false">Corredor</button>
+  <button data-event="door" aria-pressed="false">V&atilde;o da porta</button>
+  <button data-event="study" aria-pressed="false">Escrit&oacute;rio</button>
+  <button data-event="window" aria-pressed="false">Janela</button>
+</nav>
+<canvas aria-label="Modelo 3D da anomalia"></canvas>
+<script type="module" src="./capture-preview.js"></script>
+</html>

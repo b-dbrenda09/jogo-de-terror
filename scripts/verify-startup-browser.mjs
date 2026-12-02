@@ -37,6 +37,7 @@ try {
   const networkRequests = [];
   const documentStatuses = new Map();
   const audioContexts = new Map();
+  let standardCapture;
   socket.addEventListener('message', ({ data }) => {
     const message = JSON.parse(data);
     if (message.id) {
@@ -103,7 +104,7 @@ try {
     window.addEventListener('bridge-startup',event=>{window.testGame=event.detail.game;startupStages.push(event.detail.stage);});
   `});
   await command('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
-  const scenarios=process.argv.slice(3);if(!scenarios.length)scenarios.push('normal','audio-constructor','audio-resume','pointer-promise','pointer-throw','pointer-event','pointer-timeout','pointer-unsupported','pointer-void','renderer-retry','first-render-retry');
+  const scenarios=process.argv.slice(3);if(!scenarios.length)scenarios.push('normal','capture-reduced','audio-constructor','audio-resume','pointer-promise','pointer-throw','pointer-event','pointer-timeout','pointer-unsupported','pointer-void','renderer-retry','first-render-retry');
   const click=async selector=>{
     const point=await evaluate(`(()=>{const r=document.querySelector('${selector}').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);
     await command('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
@@ -135,6 +136,7 @@ try {
     await waitFor('Boolean(document.getElementById("start-btn"))&&!document.getElementById("start-btn").disabled','Start disabled',30000);
     await evaluate(`document.getElementById("graphics-quality").value="${['medium', 'high'].includes(scenario) ? scenario : 'low'}"`);
     await evaluate('document.getElementById("show-fps").checked = true');
+    await evaluate(`document.getElementById("reduced-jumpscares").checked = ${scenario === 'capture-reduced'}`);
     await evaluate('document.getElementById("show-fps").dispatchEvent(new Event("change", { bubbles: true }))');
     if(scenario==='audio-constructor')await evaluate('window.AudioContext=class{constructor(){throw new Error("Injected unavailable audio device")}}');
     if(scenario==='audio-resume')await evaluate('Object.defineProperty(AudioContext.prototype,"state",{get:()=>"suspended"});AudioContext.prototype.resume=function(){return Promise.reject(new Error("Injected audio resume rejection"))}');
@@ -191,7 +193,113 @@ try {
     await command('Input.dispatchKeyEvent',{type:'keyUp',code:'KeyF',key:'f'});
     assert.equal(await evaluate('testGame.player.flashlightOn'),true);
     assert.equal(await evaluate('document.getElementById("pause-screen").classList.contains("hidden")'),true);
-    if (['normal', 'medium', 'high', 'escape'].includes(scenario)) {
+    if (scenario === 'apparitions') {
+      const result = await evaluate(`(() => {
+        const g = testGame, director = g.director, ghost = g.ghost;
+        const player = g.player, camera = g.camera;
+        const position = player.position;
+        const focus = position.clone();
+        const shots = {};
+        const events = [];
+        g.renderer.setAnimationLoop(null);
+
+        const sample = (label, trigger, placement) => {
+          ghost.vanish();
+          director.pending.length = 0;
+          director.activeApparition = null;
+          director.time += 20;
+          trigger();
+          const event = director.pending[0];
+          if (placement) event.positions = [event.positions[placement]];
+          director.time += 0.5;
+          const {zone} = event;
+          let found = false;
+          for (const [x, z] of event.positions) {
+            for (const distance of [1.85, 2.6, 3.5, 4.6, 6.4, 8]) {
+              for (let i = 0; i < 24; i++) {
+                const angle = i * Math.PI / 12;
+                position.set(x + distance * Math.sin(angle), 1.62, z + distance * Math.cos(angle));
+                if (position.x < zone.minX || position.x > zone.maxX ||
+                    position.z < zone.minZ || position.z > zone.maxZ ||
+                    g.house.getColliders().some(box => position.x > box.minX - 0.32 &&
+                      position.x < box.maxX + 0.32 && position.z > box.minZ - 0.32 && position.z < box.maxZ + 0.32)) continue;
+                camera.position.copy(position);
+                camera.lookAt(focus.set(x, 2.05, z));
+                if (!director._findApparitionPosition(event)) continue;
+                found = true;
+                break;
+              }
+              if (found) break;
+            }
+            if (found) break;
+          }
+          if (!found) throw new Error('No visible staging position for ' + label);
+          let audioCues = 0;
+          const cue = event.cue;
+          event.cue = () => { audioCues++; cue(); };
+          director._updateApparitions(position);
+          if (ghost.mode !== 'apparition') throw new Error('Apparition did not trigger ' + label);
+          const caught = ghost.update(0, position, 0);
+          g._render(0);
+          const angle = ghost.head.rotation.z;
+          ghost.update(0.21, position, 0.41);
+          g._render(0);
+          shots[label] = g.canvas.toDataURL();
+          const noClip = !director._apparitionPathBlocked(ghost.apparitionStart, ghost.apparitionEnd);
+          const animated = angle !== ghost.head.rotation.z;
+          ghost.update(event.duration, position, 1.8);
+          events.push({label, audioCues, noClip, animated, caught, expired: ghost.mode === 'hidden'});
+        };
+
+        sample('corredor', () => director._hallway());
+        const bedroom = g.house.props.bedroomDoor;
+        bedroom.setOpen(true, 14);
+        g.house.update(0.2, 0);
+        sample('vao-da-porta', () => director._hallway(), 2);
+        bedroom.setOpen(false, 14);
+        g.house.update(0.2, 0);
+        const doorway = position.clone().set(-0.5, 0, -1);
+        const blockedClosedDoor = director._apparitionPathBlocked(doorway, doorway, true);
+        bedroom.setOpen(true, 14);
+        g.house.update(0.2, 0);
+        sample('escritorio', () => director.studyKeyScare());
+        sample('janela', () => director._diningWindow());
+
+        director.stalkTimer = 0;
+        g.keysFound = 2;
+        director._maybeStartStalk(0.1, position);
+        const randomStalk = ghost.mode === 'stalk';
+        ghost.vanish();
+
+        const cost = (head) => {
+          let meshes = 0, triangles = 0;
+          for (const mesh of head.children) {
+            meshes++;
+            triangles += (mesh.geometry.index?.count ?? mesh.geometry.attributes.position.count) / 3;
+          }
+          return {meshes, triangles};
+        };
+        return {
+          shots, events, randomStalk, blockedClosedDoor,
+          near: cost(ghost.face.head), distant: cost(ghost.distantHead),
+          sharedGeometry: ghost.face.skull.geometry === g.capture.skull.geometry,
+          sharedMaterial: ghost.face.skull.material === g.capture.skull.material,
+        };
+      })()`);
+      assert.equal(result.events.length, 4);
+      assert.ok(result.events.every(event => event.audioCues === 1 && event.noClip &&
+        event.animated && !event.caught && event.expired), JSON.stringify(result.events));
+      assert.ok(result.randomStalk && result.blockedClosedDoor && result.sharedGeometry && result.sharedMaterial);
+      assert.ok(result.distant.meshes < result.near.meshes / 2 && result.distant.triangles < result.near.triangles / 2);
+      const { shots, ...metrics } = result;
+      if (process.env.APPARITION_SCREENSHOTS) {
+        for (const [label, dataURL] of Object.entries(shots)) {
+          await writeFile(join(process.env.APPARITION_SCREENSHOTS, label + '.png'), Buffer.from(dataURL.split(',')[1], 'base64'));
+        }
+      }
+      console.log(JSON.stringify({ scenario, ...metrics }));
+    }
+    if (['normal', 'medium', 'high', 'escape', 'capture-reduced'].includes(scenario)) {
       await waitFor('testGame.audio.ctx?.state === "running"', 'Web Audio did not start');
       await waitFor('document.getElementById("performance-stats").textContent.includes("FPS")', 'Performance HUD did not update');
       if (process.env.STARTUP_SCREENSHOT) {
@@ -199,99 +307,143 @@ try {
         await writeFile(process.env.STARTUP_SCREENSHOT, Buffer.from(data, 'base64'));
       }
       await evaluate(`
-        window.aimAt = type => {
-          const object = testGame.house.interactables.find(mesh => mesh.userData.interact.type === type &&
-            (type !== 'door' || mesh.userData.interact.door === testGame.house.props.studyDoor));
-          const info = object.userData.interact;
-          const target = object.getWorldPosition(object.position.clone());
-          const player = testGame.player;
-          player.velocity.set(0, 0, 0);
-          player.bobPhase = 0;
-          player.position.set(target.x, 1.62, target.z + (target.z > 6.8 ? -1.2 : 1.2));
-          player.yaw = target.z > 6.8 ? Math.PI : 0;
-          player.pitch = Math.atan2(target.y - player.position.y, 1.2);
-          player.update(0, []);
-          const hit = testGame._lookTarget()?.userData.interact;
-          return Boolean(hit && hit.type === type && hit.group === info.group && hit.door === info.door);
-        };
-        window.placePlayer = (x, z) => {
-          testGame.player.position.set(x, 1.62, z);
-          testGame.player.velocity.set(0, 0, 0);
-        };
-        window.placeAcrossBarrier = (x, y, z, playerX, playerZ) => {
-          const key = testGame.house.keys.find(key => key.userData.id === 'study');
-          const { x: originalX, z: originalZ } = key.position;
-          const originalY = key.userData.baseY;
-          window.restoreBarrierKey = () => {
-            key.position.set(originalX, originalY, originalZ);
-            key.userData.baseY = originalY;
-          };
-          key.position.set(x, y, z);
-          key.userData.baseY = y;
-          placePlayer(playerX, playerZ);
-        };
-        window.approachKey = (id, index) => {
-          const key = testGame.house.keys.find(key => key.userData.id === id);
-          if (!key) return false;
-          const angle = index * Math.PI / 4;
-          const x = key.position.x + 1.18 * Math.sin(angle);
-          const z = key.position.z + 1.18 * Math.cos(angle);
-          if (testGame.house.getColliders().some(box => {
+        window.approach = (type, id, radius, index) => {
+          const g = testGame, p = g.player;
+          const object = g.house.interactables.find(o => o.userData.interact.type === type &&
+            (!id || o.userData.id === id || (o.userData.interact.door && o.userData.interact.door === g.house.props[id])));
+          const target = object.getWorldPosition(p.position.clone());
+          const angle = index * Math.PI / 8;
+          const x = target.x + radius * Math.sin(angle), z = target.z + radius * Math.cos(angle);
+          if (g.house.getColliders().some(box => {
             const dx = Math.max(box.minX - x, 0, x - box.maxX);
             const dz = Math.max(box.minZ - z, 0, z - box.maxZ);
             return dx * dx + dz * dz < 0.32 ** 2;
-          })) return true;
-          placePlayer(x, z);
-          testGame.player.pitch = 0;
-          testGame.player.yaw = angle + Math.PI; // Look away from the key.
-          return true;
+          })) return false;
+          p.position.set(x, 1.62, z);
+          p.velocity.set(0, 0, 0);
+          p.pitch = 0;
+          p.yaw = angle + Math.PI;
+          p.update(0, []);
+          g.interactionTarget = null;
+          g._updateInteraction();
+          return g.interactionTarget === object;
         };
       `);
+      const near = async (type, label, id = null) => {
+        for (const radius of [1.1, 0.8, 1.35, 0.5]) {
+          for (let index = 0; index < 16; index++) {
+            if (!await evaluate(`approach("${type}", ${JSON.stringify(id)}, ${radius}, ${index})`)) continue;
+            assert.equal(await evaluate('document.querySelector("#prompt.visible #prompt-action")?.textContent'), label);
+            return;
+          }
+        }
+        assert.fail(`No reachable proximity prompt for ${type} ${id ?? ''}`);
+      };
+      const batteryCount = 'testGame.house.interactables.filter(o => o.userData.interact.type === "battery").length';
+      const batteries = await evaluate(batteryCount);
+      await near('note', 'Ler bilhete');
+      await press('KeyE', 'e');
+      assert.ok(await evaluate('testGame.hud.noteOpen && !document.querySelector("#prompt.visible")'));
+      await press('KeyE', 'e');
+      await near('battery', 'Coletar bateria');
+      assert.equal(await evaluate(batteryCount), batteries);
+      await press('KeyE', 'e');
+      assert.equal(await evaluate(batteryCount), batteries - 1);
+      await evaluate('testGame.player.position.set(0, 1.62, 0.8)');
+      await waitFor('!document.querySelector("#prompt.visible")', 'Prompt remained out of range');
+
+      await evaluate(`(() => {
+        const g = testGame;
+        const pickup = g.audio.pickup.bind(g.audio);
+        const studyScare = g.director.studyKeyScare.bind(g.director);
+        window.pickupSounds = 0;
+        window.studyScares = 0;
+        const countPickup = () => { pickupSounds++; pickup(); };
+        g.audio = new Proxy(g.audio, {
+          get: (audio, key) => key === "pickup" ? countPickup : audio[key],
+        });
+        g.director.studyKeyScare = () => { studyScares++; studyScare(); };
+      })()`);
       const collect = async room => {
         const before = await evaluate('testGame.keysFound');
         const previousHUD = await evaluate('document.getElementById("keys").textContent');
-        for (let index = 0; index < 8; index++) {
-          if (!await evaluate(`approachKey("${room}", ${index})`)) break;
-          await delay(110);
-        }
+        await near('key', 'Coletar chave', room);
+        await delay(350);
+        assert.equal(await evaluate('testGame.keysFound'), before, 'Proximity alone collected a key');
+        assert.equal(await evaluate(`Boolean(testGame.house.keys.find(o => o.userData.id === "${room}")?.parent)`), true);
+        await command('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyE', key: 'e' });
+        await command('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyE', key: 'e', autoRepeat: true });
+        await command('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyE', key: 'e' });
         assert.equal(await evaluate('testGame.keysFound'), before + 1, `${room} key was not collected exactly once`);
         assert.notEqual(await evaluate('document.getElementById("keys").textContent'), previousHUD, 'Key HUD did not change');
+        assert.equal(await evaluate('pickupSounds'), before + 1);
+        if (room === 'study') assert.equal(await evaluate('studyScares'), 1);
         assert.equal(await evaluate(`testGame.house.keys.some(key => key.userData.id === "${room}")`), false);
       };
-      assert.ok(await evaluate('aimAt("note")'), 'Note raycast missed');
-      await press('KeyE', 'e');
-      assert.ok(await evaluate('testGame.hud.noteOpen'));
-      await press('KeyE', 'e');
-      assert.ok(await evaluate('aimAt("battery")'), 'Battery raycast missed');
-      const batteryCount = 'new Set(testGame.house.interactables.filter(mesh => mesh.userData.interact.type === "battery").map(mesh => mesh.userData.interact.group)).size';
-      const batteries = await evaluate(batteryCount);
-      await press('KeyE', 'e');
-      assert.equal(await evaluate(batteryCount), batteries - 1);
-      if (scenario === 'escape') {
-        for (const [name, placement] of [
-          ['wall', '-3.86, 0.8, -3, -4.67, -3'],
-          ['closed door', '-7.25, 0.8, -1.48, -7.25, -0.48'],
-          ['furniture', '6.5, 0.6, 5.3, 6.5, 6.43'],
-        ]) {
-          await evaluate(`placeAcrossBarrier(${placement})`);
-          await delay(350);
-          assert.equal(await evaluate('testGame.keysFound'), 0, `Picked up a key through ${name}`);
-          await evaluate('restoreBarrierKey()');
+      const checks = await evaluate(`(() => {
+        const g = testGame, p = g.player.position, h = g.house;
+        const original = h.interactables;
+        const position = p.clone();
+        const direction = g.player.beamDirection.clone();
+        const candidate = (x, y, z) => {
+          const bounds = h.props.frontDoor.mesh.geometry.boundingBox.clone();
+          bounds.min.set(x, y, z); bounds.max.copy(bounds.min);
+          return {userData: {interact: {type: 'key', bounds}}};
+        };
+        const select = (x, z, ...objects) => {
+          p.set(x, 1.62, z);
+          h.interactables = objects;
+          g.interactionTarget = null;
+          return g._nearbyTarget();
+        };
+        try {
+          const wall = select(-4.67, -3, candidate(-3.86, 0.8, -3)) === null;
+          const door = select(-7.25, -0.48, candidate(-7.25, 0.8, -1.48)) === null;
+          const furniture = select(6.5, 6.43, candidate(6.5, 0.6, 5.3)) === null;
+          const a = candidate(0, 1.1, 3.5), b = candidate(0, 1.1, 4.5);
+          g.player.beamDirection.set(0, 0, 1);
+          const closest = select(0, 3.9, b, a) === a;
+          const tie = select(0, 4, a, b) === b;
+          g.interactionTarget = a;
+          p.z = 4.01;
+          const stable = g._nearbyTarget() === a;
+          h.interactables = original;
+          p.set(0, 1.62, 6.8);
+          const start = performance.now();
+          for (let i = 0; i < 3000; i++) g._nearbyTarget();
+          return {wall, door, furniture, closest, tie, stable, selectionMs: (performance.now() - start) / 3000};
+        } finally {
+          h.interactables = original;
+          p.copy(position);
+          g.player.beamDirection.copy(direction);
+          g._updateInteraction();
         }
+      })()`);
+      for (const name of ['wall', 'door', 'furniture', 'closest', 'tie', 'stable']) {
+        assert.equal(checks[name], true, name);
       }
-      await collect('kitchen');
-      assert.ok(await evaluate('aimAt("door")'), 'Door raycast missed');
+      assert.ok(checks.selectionMs < 1, 'Average proximity selection exceeded 1 ms');
+      await near('frontdoor', 'Verificar sa\u00edda trancada');
       await press('KeyE', 'e');
+      assert.equal(await evaluate('testGame.escaping'), false);
+      await collect('kitchen');
+      await near('door', 'Abrir porta', 'studyDoor');
+      await press('KeyE', 'e');
+      assert.equal(await evaluate('document.querySelector("#prompt.visible #prompt-action")?.textContent'), 'Fechar porta');
       await waitFor('testGame.house.props.studyDoor.isOpen && testGame.house.props.studyDoor.aabb() === null', 'Door did not swing and release its collider');
       await evaluate('document.exitPointerLock()');
       await waitFor('!testGame.player.enabled && !document.getElementById("pause-screen").classList.contains("hidden")', 'Pause did not appear');
       await click('#resume-btn');
+      assert.equal(await evaluate('Boolean(document.querySelector("#prompt.visible"))'), false);
       await waitFor('testGame.player.enabled', 'Resume did not restore controls');
       const stats = await evaluate('({ calls: testGame.renderer.info.render.calls, triangles: testGame.renderer.info.render.triangles })');
       if (scenario === 'escape') {
         for (const room of ['bedroom', 'study']) await collect(room);
-        await waitFor('testGame.keysFound === 3 && testGame.house.blackout && testGame.chaseActive', 'Finale did not start');
-        assert.ok(await evaluate('aimAt("frontdoor")'), 'Front door raycast missed');
+        await waitFor('testGame.keysFound === 3 && testGame.house.blackout && testGame.chaseActive', 'Finale did not start', 20000);
+        // Keep the chase active, with enough distance to test the exit independently of capture.
+        await evaluate('testGame.ghost.startChase(testGame.player.position.clone().set(0, 0, -7))');
+        await near('frontdoor', 'Abrir sa\u00edda principal');
+        await evaluate('testGame.player.position.set(0, 1.62, 6.8); testGame.player.yaw = Math.PI; testGame.player.update(0, []); testGame._updateInteraction()');
         await press('KeyE', 'e');
         await waitFor('testGame.escaping && testGame.house.props.frontDoor.isOpen', 'Front door did not unlock');
         await command('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyW', key: 'w' });
@@ -299,19 +451,204 @@ try {
         await command('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyW', key: 'w' });
         await click('#again-btn');
       } else {
-        // Exercise the defeat-to-restart flow without waiting for a random encounter.
+        await evaluate(`(() => {
+          const g = testGame;
+          const audio = g.audio;
+          const ctx = audio.ctx;
+          const createOscillator = ctx.createOscillator.bind(ctx);
+          const report = window.captureReport = {
+            starts: 0, ends: 0, frames: 0, cues: [], menuEarly: false,
+            inputBlocked: true, directorFrozen: true, ghostFrozen: true, noOtherScare: true,
+            minJaw: 1, maxJaw: 0, maxShake: 0, minDistance: Infinity,
+            maxDistance: 0, minClearance: Infinity, audioStops: 0, voices: 0,
+          };
+          const resources = new Set();
+          g.capture.scene.traverse(object => {
+            if (object.geometry) resources.add(object.geometry);
+            if (object.material) resources.add(object.material);
+          });
+          const events = new Map();
+          sessionStorage.removeItem('capture-disposal');
+          for (const resource of resources) {
+            resource.addEventListener('dispose', () => {
+              events.set(resource, (events.get(resource) ?? 0) + 1);
+              sessionStorage.setItem('capture-disposal', JSON.stringify({
+                expected: resources.size, disposed: events.size,
+                duplicates: [...events.values()].filter(count => count > 1).length,
+                contextClosed: ctx.state === 'closed',
+              }));
+            });
+          }
+          ctx.addEventListener('statechange', () => {
+            const result = JSON.parse(sessionStorage.getItem('capture-disposal'));
+            if (ctx.state === 'closed' && result) {
+              result.contextClosed = true;
+              sessionStorage.setItem('capture-disposal', JSON.stringify(result));
+            }
+          });
+          g.audio = new Proxy(audio, {
+            get(target, key) {
+              if (key === 'playCaptureCue') return (phase, duration, reduced) => {
+                const cue = {phase, time: g.capture.time, reduced};
+                const createGain = ctx.createGain.bind(ctx);
+                // Capture voice envelopes use the same master output as the rest of the game.
+                ctx.createGain = () => {
+                  const gain = createGain();
+                  const ramp = gain.gain.exponentialRampToValueAtTime.bind(gain.gain);
+                  gain.gain.exponentialRampToValueAtTime = (value, time) => {
+                    cue.peak = Math.max(cue.peak ?? 0, value);
+                    return ramp(value, time);
+                  };
+                  return gain;
+                };
+                ctx.createOscillator = () => { report.voices++; return createOscillator(); };
+                try { target.playCaptureCue(phase, duration, reduced); }
+                finally {
+                  ctx.createOscillator = createOscillator;
+                  ctx.createGain = createGain;
+                  report.cues.push(cue);
+                }
+              };
+              if (key === 'stopCaptureAudio') return () => {
+                report.audioStops++;
+                return target.stopCaptureAudio();
+              };
+              return target[key];
+            },
+          });
+          const menu = document.getElementById('death-screen');
+          const captureFade = document.getElementById('capture-fade');
+          const render = g._renderCapture.bind(g);
+          const bounds = g.capture.skull.geometry.boundingSphere;
+          const probe = g.camera.position.clone();
+          window.addEventListener('bridge-startup', event => {
+            if (event.detail.stage === 'capture-started') {
+              report.starts++;
+              report.startTime = performance.now();
+              report.initialTurn = g.capture.startRotation.angleTo(g.capture.facing);
+              report.startedLocked = document.pointerLockElement === g.canvas;
+              window.capturePlayerPosition = g.player.position.clone();
+              window.captureGhostPosition = g.ghost.group.position.clone();
+              window.captureDirectorTime = g.director.time;
+            }
+            if (event.detail.stage === 'capture-completed') {
+              report.ends++;
+              report.durationMs = performance.now() - report.startTime;
+            }
+          });
+          g._renderCapture = () => {
+            render();
+            const c = g.capture;
+            const distance = c.model.position.distanceTo(g.camera.position);
+            const jaw = c.skull.morphTargetInfluences[0];
+            report.frames++;
+            report.menuEarly ||= !menu.classList.contains('hidden');
+            report.inputBlocked &&= !g.player.enabled && g.player.position.equals(capturePlayerPosition) &&
+              !document.querySelector('#prompt.visible');
+            report.ghostFrozen &&= g.ghost.group.position.equals(captureGhostPosition);
+            report.directorFrozen &&= g.director.time === captureDirectorTime;
+            report.noOtherScare &&= !document.body.classList.contains('shake') &&
+              Number(document.getElementById('flash').style.opacity) === 0;
+            report.minJaw = Math.min(report.minJaw, jaw);
+            report.maxJaw = Math.max(report.maxJaw, jaw);
+            report.minDistance = Math.min(report.minDistance, distance);
+            report.maxDistance = Math.max(report.maxDistance, distance);
+            if (c.model.visible) {
+              probe.copy(bounds.center).applyMatrix4(c.skull.matrixWorld).applyMatrix4(g.camera.matrixWorldInverse);
+              report.minClearance = Math.min(report.minClearance, -probe.z - bounds.radius - g.camera.near);
+            }
+            if (c.phase === 'presence') {
+              report.maxShake = Math.max(report.maxShake, g.camera.quaternion.angleTo(c.facing));
+              if (!report.visible) {
+                const gl = g.renderer.getContext();
+                const width = Math.floor(gl.drawingBufferWidth / 2);
+                const height = Math.floor(gl.drawingBufferHeight * 0.75);
+                const pixels = new Uint8Array(width * height * 4);
+                gl.readPixels(Math.floor((gl.drawingBufferWidth - width) / 2),
+                  Math.floor((gl.drawingBufferHeight - height) / 2), width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+                let lit = 0, neutral = 0;
+                for (let i = 0; i < pixels.length; i += 4) {
+                  if (pixels[i + 1] > 32) lit++;
+                  if (pixels[i + 1] > 32 && Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) -
+                      Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) <= 2) neutral++;
+                }
+                report.lit = lit / (width * height);
+                report.neutral = neutral / Math.max(1, lit);
+                report.visible = report.lit > 0.06 && report.neutral > 0.99;
+                if (report.visible && ${Boolean(process.env.CAPTURE_SCREENSHOT)}) {
+                  window.captureScreenshot = g.canvas.toDataURL();
+                }
+              }
+            }
+            if (c.phase === 'fade') report.fadeSeen ||= Number(captureFade.style.opacity) > 0;
+          };
+          // Let the actual Ghost.update() collision trigger the capture on the next frame.
+          const p = g.player.position;
+          g.player.yaw = 0;
+          g.player.pitch = 0;
+          g.player.keys = {};
+          g.player.velocity.set(0, 0, 0);
+          g.player.update(0, []);
+          const spawn = p.clone().setY(0);
+          spawn.x += 0.51;
+          g.hud.flash('#fff', 0.1, 500);
+          g.hud.shake();
+          g.ghost.startChase(spawn);
+        })()`);
+        await waitFor('testGame.state === "capture-jumpscare"', 'Ghost collision did not start capture');
         await evaluate('testGame._onCaught()');
-        await waitFor('!document.getElementById("scare-face").classList.contains("hidden")', 'Jumpscare did not appear', 1500);
-        await waitFor('document.getElementById("retry-btn").getBoundingClientRect().width > 0', 'Defeat screen did not appear', 12000);
+        await command('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyW', key: 'w' });
+        await press('KeyE', 'e');
+        await waitFor('testGame.state === "caught" && !document.getElementById("death-screen").classList.contains("hidden")',
+          'Defeat screen did not follow capture', 12000);
+        await command('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyW', key: 'w' });
+        const capture = await evaluate('captureReport');
+        const reduced = scenario === 'capture-reduced';
+        assert.equal(await evaluate('testGame.capture.reduced'), reduced);
+        assert.equal(capture.starts, 1);
+        assert.equal(capture.ends, 1);
+        assert.ok(capture.frames > 5 && capture.durationMs > 1800 && capture.durationMs < 2800, JSON.stringify(capture));
+        assert.equal(capture.menuEarly, false);
+        assert.ok(capture.startedLocked && capture.inputBlocked && capture.ghostFrozen && capture.directorFrozen && capture.noOtherScare);
+        assert.ok(capture.visible, JSON.stringify(capture));
+        assert.ok(capture.initialTurn > 0.25 && capture.maxDistance - capture.minDistance > 0.28 &&
+          capture.maxJaw - capture.minJaw > 0.3 && capture.minClearance > 0 && capture.fadeSeen, JSON.stringify(capture));
+        assert.deepEqual(capture.cues.map(cue => cue.phase), ['approach', 'presence', 'fade']);
+        assert.equal(capture.voices, 3);
+        assert.equal(capture.audioStops, 1);
+        for (const [index, time] of [0.3, 0.7, 1.6].entries()) {
+          const cue = capture.cues[index];
+          assert.ok(cue.time >= time && cue.time - time < 0.28 && cue.peak > 0, JSON.stringify(capture.cues));
+          assert.equal(cue.reduced, reduced);
+        }
+        if (!reduced) standardCapture = capture;
+        if (reduced && standardCapture) {
+          assert.ok(capture.maxShake < standardCapture.maxShake * 0.45);
+          assert.ok(capture.cues[1].peak < standardCapture.cues[1].peak * 0.55);
+        }
+        if (process.env.CAPTURE_SCREENSHOT && !reduced) {
+          const dataURL = await evaluate('captureScreenshot');
+          await writeFile(process.env.CAPTURE_SCREENSHOT, Buffer.from(dataURL.split(',')[1], 'base64'));
+        }
+        console.log(JSON.stringify({scenario, capture}));
         await click('#retry-btn');
       }
       await waitFor('document.getElementById("title-screen")?.classList.contains("hidden") === false && document.getElementById("start-btn")?.disabled === false', 'Restart did not reload the title');
       await click('#start-btn');
       await waitFor('window.testGame?.player.enabled && testGame.firstRendered && testGame.keysFound === 0', 'Second game did not start cleanly', 30000);
       assert.equal(await evaluate('testGame.house.keys.length'), 3);
+      assert.equal(await evaluate(batteryCount), batteries);
+      if (scenario !== 'escape') {
+        const disposal = await evaluate('JSON.parse(sessionStorage.getItem("capture-disposal"))');
+        assert.ok(disposal.expected > 0 && disposal.disposed === disposal.expected &&
+          disposal.duplicates === 0 && disposal.contextClosed, JSON.stringify(disposal));
+        assert.equal(await evaluate('document.getElementById("reduced-jumpscares").checked'), scenario === 'capture-reduced');
+        assert.equal(await evaluate('testGame.capture.time === undefined && testGame.capture.scene !== testGame.scene'), true);
+        console.log(JSON.stringify({scenario, disposal}));
+      }
       const activeAudioContexts = [...audioContexts.values()].filter(state => state !== 'closed').length;
       assert.equal(activeAudioContexts, 1, 'An obsolete audio context remained active after restart');
-      console.log(JSON.stringify({ interactions: ['note', 'battery', 'automatic key', 'door'], pause: true, restart: true,
+      console.log(JSON.stringify({ interactions: ['note', 'battery', 'manual key', 'door'], checks, pause: true, restart: true,
         activeAudioContexts, completedEscape: scenario === 'escape', ...stats }));
     }
     if (target.protocol === 'file:') assert.deepEqual(networkRequests, [], 'Local build attempted HTTP requests');

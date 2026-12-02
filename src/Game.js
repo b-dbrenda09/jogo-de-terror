@@ -4,16 +4,19 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { House } from './world/House.js';
-import { ghostFaceDataURL } from './world/Textures.js';
 import { EYE_HEIGHT, Player } from './player/Player.js';
 import { AudioEngine } from './systems/AudioEngine.js';
+import { CaptureFace } from './systems/CaptureFace.js';
+import { CaptureSequence } from './systems/CaptureSequence.js';
 import { Ghost } from './systems/Ghost.js';
 import { ScareDirector } from './systems/ScareDirector.js';
 import { HUD } from './ui/HUD.js';
 
 const TOTAL_KEYS = 3;
-const KEY_PICKUP_DISTANCE = 1.2;
-const KEY_PICKUP_DISTANCE_SQUARED = KEY_PICKUP_DISTANCE ** 2;
+const CAPTURE_JUMPSCARE = 'capture-jumpscare';
+const INTERACTION_RANGE = 1.5;
+const INTERACTION_RANGE_SQUARED = INTERACTION_RANGE ** 2;
+const INTERACTION_SWITCH_MARGIN_SQUARED = 0.04;
 const BURN_RANGE = 10;       // how far the beam reaches him
 const BATTERY_REFILL = 45;
 const canvasOwner = new WeakMap();
@@ -24,26 +27,26 @@ const GRAPHICS = {
 };
 
 export class Game {
-  constructor(canvas, { quality = 'medium', showFPS = false } = {}) {
+  constructor(canvas, { quality = 'medium', showFPS = false, reducedJumpscares = false } = {}) {
     this.canvas = canvas;
     canvasOwner.set(canvas, this);
     this.graphics = GRAPHICS[quality] ?? GRAPHICS.medium;
     this.showFPS = showFPS;
+    this.reducedJumpscares = reducedJumpscares;
     this.statsElapsed = 0;
     this.statsFrames = 0;
-    this.promptTimer = 0;
     this.audioTimer = 0;
-    this.rayCenter = new THREE.Vector2();
-    this.rayHits = [];
-    this.keyReachOrigin = new THREE.Vector3();
-    this.keyReachTarget = new THREE.Vector3();
+    this.interactionTarget = null;
+    this.interactionPoint = new THREE.Vector3();
+    this.interactionOrigin = new THREE.Vector3();
+    this.interactionDirection = new THREE.Vector3();
     this.toGhost = new THREE.Vector3();
     this.viewDirection = new THREE.Vector3();
     this.shadowPosition = new THREE.Vector3(Infinity, 0, 0);
     this.shadowTarget = new THREE.Vector3();
     this.shadowChair = new THREE.Vector3();
     this.lastShadowUpdate = -Infinity;
-    this.state = 'title'; // title | playing | caught | escaped
+    this.state = 'title';
     this.keysFound = 0;
     this.chaseActive = false;
     this.escaping = false;
@@ -75,15 +78,15 @@ export class Game {
     this.player.addTo(this.scene);
     this.player.flashlight.shadow.mapSize.setScalar(this.graphics.shadowSize);
     this._trace('monster');
-    this.ghost = new Ghost(this.scene, this.graphics.smoke);
+    const face = new CaptureFace();
+    this.ghost = new Ghost(this.scene, face, this.graphics.smoke, this.graphics.lowDetail);
     this.director = new ScareDirector(this);
+    this.capture = new CaptureSequence(face, this.reducedJumpscares);
 
     this._trace('composer');
     this._setupComposer();
     this._resize();
-
-    this.raycaster = new THREE.Raycaster();
-    this.raycaster.far = 2.6;
+    this.renderer.compile(this.capture.scene, this.camera);
 
     this.clock = new THREE.Clock();
     // Prepare the real camera/beam even if mouse capture needs another click.
@@ -107,7 +110,8 @@ export class Game {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     window.addEventListener('resize', () => {
       this._resize();
-      if (this.state !== 'playing') this._render(0);
+      if (this.state === CAPTURE_JUMPSCARE) this._renderCapture();
+      else if (this.state !== 'playing' && this.state !== 'caught') this._render(0);
     }, { signal: this.events.signal });
   }
 
@@ -155,6 +159,7 @@ export class Game {
       if (!this.player) return;
       this.player.enabled = locked && this.state === 'playing';
       this.player.keys = {};
+      this._updateInteraction();
       this.clock?.getDelta();
       pauseStatus.textContent = '';
       pauseScreen.classList.toggle('hidden', locked || this.state !== 'playing');
@@ -163,8 +168,10 @@ export class Game {
     pauseScreen.addEventListener('click', () => this._requestPointerLock(), { signal: this.events.signal });
     document.addEventListener('keydown', (e) => {
       if (e.code === 'KeyE' && !e.repeat && this.state === 'playing' && this.player?.enabled) {
-        if (this.hud.noteOpen) this.hud.hideNote();
-        else this._tryInteract();
+        if (this.hud.noteOpen) {
+          this.hud.hideNote();
+          this._updateInteraction();
+        } else this._tryInteract();
       }
     }, { signal: this.events.signal });
     document.getElementById('retry-btn').addEventListener('click', () => this._restart(), { signal: this.events.signal });
@@ -195,6 +202,7 @@ export class Game {
     this._trace('pointer-lock-failed');
     if (this.state === 'playing' && document.pointerLockElement !== this.canvas) {
       this.player.enabled = false; this.player.keys = {};
+      this._updateInteraction();
       document.getElementById('pause-screen').classList.remove('hidden');
       document.getElementById('pause-status').textContent =
         'The game is ready, but the browser could not capture the mouse. Click to retry. Allow mouse capture and use a desktop browser. In an embedded preview, open the game URL in its own tab.';
@@ -241,24 +249,45 @@ export class Game {
 
   _onCaught() {
     if (this.state !== 'playing') return;
-    this.state = 'caught';
-    this.renderer.setAnimationLoop(null);
-    this.hud.showPerformance(false);
+    this.state = CAPTURE_JUMPSCARE;
     this.player.enabled = false;
-    if (document.pointerLockElement === this.canvas) document.exitPointerLock();
-    this.audio.scream();
+    this.player.keys = {};
+    this.player.velocity.set(0, 0, 0);
+    this.hud.hideNote();
+    this._updateInteraction();
+    this.hud.hide();
+    this.hud.showPerformance(false);
+    this.hud.clearScareEffects();
     this.audio.stopHeartbeat();
     this.audio.stopChaseMusic();
-    this.audio.setBreathLevel(0);
-    this.audio.setSizzle(0);
-    this.hud.jumpscare(ghostFaceDataURL());
-    this.hud.shake();
-    setTimeout(() => {
-      this.hud.hideJumpscare();
-      this.hud.hide();
-      this.hud.setDanger(false);
-      document.getElementById('death-screen').classList.remove('hidden');
-    }, 1500);
+    this.audio.beginCaptureAudio();
+    clearTimeout(this.welcomeCreak);
+    clearTimeout(this.welcomeThump);
+    this.capture.start(this.camera, this.ghost);
+    this._trace('capture-started');
+  }
+
+  _tickCapture(elapsed) {
+    const lastPhase = this.capture.phase;
+    const done = this.capture.update(elapsed, this.camera);
+    if (this.capture.phase && this.capture.phase !== lastPhase) {
+      this.audio.playCaptureCue(this.capture.phase, this.capture.cueRemaining, this.reducedJumpscares);
+    }
+    this.hud.setCaptureFade(this.capture.fade);
+    this._renderCapture();
+    if (!done) return;
+    this.audio.stopCaptureAudio();
+    this.state = 'caught';
+    this.renderer.setAnimationLoop(null);
+    if (document.pointerLockElement === this.canvas) document.exitPointerLock();
+    document.getElementById('death-screen').classList.remove('hidden');
+    this.hud.setCaptureFade(0);
+    this._trace('capture-completed');
+  }
+
+  _renderCapture() {
+    this.renderer.info.reset();
+    this.renderer.render(this.capture.scene, this.camera);
   }
 
   _onEscaped() {
@@ -266,6 +295,7 @@ export class Game {
     this.renderer.setAnimationLoop(null);
     this.hud.showPerformance(false);
     this.player.enabled = false;
+    this._updateInteraction();
     this.audio.stopHeartbeat();
     this.audio.stopChaseMusic();
     this.audio.setBreathLevel(0);
@@ -287,12 +317,15 @@ export class Game {
   /* ---------------- interaction ---------------- */
 
   _tryInteract() {
-    const hit = this._lookTarget();
+    const hit = this.interactionTarget;
     if (!hit) return;
     const info = hit.userData.interact;
     switch (info.type) {
+      case 'key':
+        this._takeKey(hit);
+        break;
       case 'battery':
-        this.house.removeBattery(info.group);
+        this.house.removeBattery(hit);
         this.player.addBattery(BATTERY_REFILL);
         this.audio.batteryPickup();
         this.hud.toast('Fresh batteries. The light is your weapon.');
@@ -317,24 +350,7 @@ export class Game {
         }
         break;
     }
-  }
-
-  _collectNearbyKeys() {
-    const { keys } = this.house;
-    if (keys.length === 0) return;
-    const { position } = this.player;
-    this.keyReachOrigin.set(position.x, position.y - 0.45, position.z);
-    for (let i = keys.length - 1; i >= 0; i--) {
-      const key = keys[i];
-      const { x, z } = key.position;
-      const y = key.userData.baseY;
-      // Measure from the player's body, including keys on the floor or furniture.
-      const reachY = THREE.MathUtils.clamp(y, position.y - EYE_HEIGHT + 0.25, position.y);
-      if ((position.x - x) ** 2 + (reachY - y) ** 2 + (position.z - z) ** 2 > KEY_PICKUP_DISTANCE_SQUARED) continue;
-
-      this.keyReachTarget.set(x, y, z);
-      if (!this.house.keyPathBlocked(this.keyReachOrigin, this.keyReachTarget)) this._takeKey(key);
-    }
+    this._updateInteraction();
   }
 
   _takeKey(key) {
@@ -385,12 +401,68 @@ export class Game {
     }, 2600);
   }
 
-  _lookTarget() {
-    this.camera.updateMatrixWorld();
-    this.rayHits.length = 0;
-    this.raycaster.setFromCamera(this.rayCenter, this.camera);
-    this.raycaster.intersectObjects(this.house.interactables, false, this.rayHits);
-    return this.rayHits[0]?.object ?? null;
+  _updateInteraction() {
+    const target = this.state === 'playing' && this.player.enabled && !this.hud.noteOpen
+      ? this._nearbyTarget() : null;
+    this.interactionTarget = target;
+    this.hud.setPrompt(target ? this._interactionLabel(target.userData.interact) : null);
+  }
+
+  _nearbyTarget() {
+    const { position, beamDirection } = this.player;
+    const feet = position.y - EYE_HEIGHT + 0.25;
+    const point = this.interactionPoint;
+    const origin = this.interactionOrigin;
+    const previous = this.interactionTarget;
+    let nearest = null;
+    let nearestDistance = Infinity;
+    let nearestAlignment = -Infinity;
+    let previousDistance = Infinity;
+
+    for (const object of this.house.interactables) {
+      const { type, bounds, door } = object.userData.interact;
+      if (type === 'frontdoor' && this.escaping) continue;
+      point.copy(position);
+      if (door) point.applyMatrix4(door.interactionInverse);
+      bounds.clampPoint(point, point);
+      if (door) point.applyMatrix4(object.matrixWorld);
+
+      origin.set(position.x, THREE.MathUtils.clamp(point.y, feet, position.y), position.z);
+      const distance = origin.distanceToSquared(point);
+      if (distance > INTERACTION_RANGE_SQUARED) continue;
+
+      const tied = Math.abs(distance - nearestDistance) < 0.000001;
+      const alignment = this.interactionDirection.subVectors(point, position).normalize().dot(beamDirection);
+      const closer = tied ? alignment > nearestAlignment : distance < nearestDistance;
+      if (!closer && object !== previous) continue;
+
+      // Reach down from eye height so the supporting tabletop stays below the segment.
+      if (!door) {
+        origin.y = position.y;
+        point.y = (bounds.min.y + bounds.max.y) / 2;
+      }
+      if (this.house.interactionPathBlocked(origin, point, object)) continue;
+      if (object === previous) previousDistance = distance;
+      if (!closer) continue;
+      nearest = object;
+      nearestDistance = distance;
+      nearestAlignment = alignment;
+    }
+
+    // Keep the displayed target through tiny changes in distance between frames.
+    return previousDistance < Infinity && previousDistance <= nearestDistance + INTERACTION_SWITCH_MARGIN_SQUARED
+      ? previous : nearest;
+  }
+
+  _interactionLabel({ type, door }) {
+    switch (type) {
+      case 'key': return 'Coletar chave';
+      case 'battery': return 'Coletar bateria';
+      case 'note': return 'Ler bilhete';
+      case 'door': return door.target < 0.5 ? 'Abrir porta' : 'Fechar porta';
+      case 'frontdoor': return this.keysFound >= TOTAL_KEYS ? 'Abrir saída principal' : 'Verificar saída trancada';
+      default: return 'Interagir';
+    }
   }
 
   /* ---------------- fight back: the beam burns him ---------------- */
@@ -441,6 +513,10 @@ export class Game {
   _tick() {
     if (!this.firstFrame) { this.firstFrame = true; this._trace('first-frame'); }
     const elapsed = this.clock.getDelta();
+    if (this.state === CAPTURE_JUMPSCARE) {
+      this._tickCapture(elapsed);
+      return;
+    }
     // Bound catch-up after a long tab suspension. Player movement substeps this interval.
     const dt = Math.min(elapsed, 0.5);
     const t = this.clock.elapsedTime;
@@ -449,13 +525,12 @@ export class Game {
 
     if (this.state === 'playing' && this.player.enabled) {
       this.player.update(dt, this.house.getColliders());
-      this._collectNearbyKeys();
       this.director.update(dt, this.player.position);
 
       const caught = this.ghost.update(dt, this.player.position, t);
       if (caught) {
         this._onCaught();
-        this._render(elapsed);
+        this._renderCapture();
         return;
       }
 
@@ -480,21 +555,7 @@ export class Game {
         }
       }
 
-      // interact prompt
-      this.promptTimer -= dt;
-      if (this.hud.noteOpen) this.hud.setPrompt(null);
-      else if (this.promptTimer <= 0) {
-        this.promptTimer = 0.05;
-        const target = this._lookTarget();
-        if (target) {
-          const type = target.userData.interact.type;
-          this.hud.setPrompt(
-            type === 'battery' ? 'Take the batteries'
-            : type === 'note' ? 'Read'
-            : type === 'frontdoor' ? (this.keysFound >= TOTAL_KEYS ? 'Unlock the front door' : 'Front door')
-            : 'Door');
-        } else this.hud.setPrompt(null);
-      }
+      this._updateInteraction();
 
       // escape: step through the open front door
       if (this.escaping && this.player.position.z > 7.5 &&
@@ -574,12 +635,13 @@ export class Game {
     this.renderer?.setAnimationLoop(null); this.player?.dispose(); this.hud?.dispose();
     this.audio?.stopHeartbeat();
     this.audio?.stopChaseMusic();
+    this.audio?.stopCaptureAudio();
     const context = this.audio?.ctx;
     const audioClosed = context && context.state !== 'closed' ? context.close().catch(() => {}) : undefined;
     for (const pass of this.composer?.passes ?? []) pass.dispose();
     this.composer?.dispose();
     const resources = new Set();
-    this.scene?.traverse(object => {
+    const collectResources = object => {
       if (object.isInstancedMesh) object.dispose();
       if (object.geometry) resources.add(object.geometry);
       if (object.skeleton) resources.add(object.skeleton);
@@ -591,7 +653,9 @@ export class Game {
         for (const value of Object.values(material)) if (value?.isTexture) resources.add(value);
       }
       object.shadow?.dispose();
-    });
+    };
+    this.scene?.traverse(collectResources);
+    this.capture?.scene.traverse(collectResources);
     for (const resource of resources) resource.dispose();
     this.renderer?.dispose();
     return audioClosed;

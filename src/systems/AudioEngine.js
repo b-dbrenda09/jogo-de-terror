@@ -19,6 +19,8 @@ export class AudioEngine {
     comp.threshold.value = -18;
     comp.knee.value = 12;
     comp.ratio.value = 7;
+    this.sceneMix = this.ctx.createGain();
+    this.sceneMix.connect(this.master);
     this.master.connect(comp);
     comp.connect(this.ctx.destination);
 
@@ -28,7 +30,7 @@ export class AudioEngine {
     const reverbOut = this.ctx.createGain();
     reverbOut.gain.value = 0.5;
     this.reverb.connect(reverbOut);
-    reverbOut.connect(this.master);
+    reverbOut.connect(this.sceneMix);
 
     this.heartbeatTimer = null;
     this.chaseTimer = null;
@@ -100,7 +102,7 @@ export class AudioEngine {
 
   /** Connect a node to the master plus a reverb send. */
   _out(node, wet = 0.2) {
-    node.connect(this.master);
+    node.connect(this.sceneMix);
     if (wet > 0) {
       const send = this.ctx.createGain();
       send.gain.value = wet;
@@ -285,7 +287,7 @@ export class AudioEngine {
         const g = this.ctx.createGain();
         this._env(g, t, 0.012, vol, 0.16);
         o.connect(g);
-        g.connect(this.master);
+        g.connect(this.sceneMix);
         o.start(t);
         o.stop(t + 0.35);
       }
@@ -524,6 +526,75 @@ export class AudioEngine {
     src.start(t); src.stop(t + 0.7);
   }
 
+  beginCaptureAudio() {
+    this.sceneMix.gain.setValueAtTime(1, this.now);
+    this.sceneMix.gain.linearRampToValueAtTime(0, this.now + 0.3);
+    const mix = this.ctx.createGain();
+    mix.connect(this.master);
+    this.captureAudio = { mix, cues: new Set() };
+  }
+
+  playCaptureCue(phase, duration, reduced) {
+    const capture = this.captureAudio;
+    if (!capture || duration < 0.025) return;
+
+    const now = this.now;
+    const end = now + duration;
+    const voice = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    const presence = phase === 'presence';
+    const fade = phase === 'fade';
+    const peak = (presence ? 0.13 : fade ? 0.055 : 0.095) * (reduced ? 0.46 : 1);
+    voice.type = presence && !reduced ? 'triangle' : 'sine';
+    voice.frequency.setValueAtTime(presence ? 152 : fade ? 84 : 41, now);
+    voice.frequency.exponentialRampToValueAtTime(presence ? 72 : fade ? 37 : 91, end);
+    this._env(gain, now, duration * (presence && !reduced ? 0.12 : 0.3), peak, duration * (presence && !reduced ? 0.88 : 0.7));
+    voice.connect(gain);
+    gain.connect(capture.mix);
+
+    let noise, filter;
+    if (presence) {
+      noise = this._noiseSource();
+      filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.value = 1.2;
+      filter.frequency.setValueAtTime(reduced ? 410 : 720, now);
+      filter.frequency.exponentialRampToValueAtTime(220, end);
+      noise.connect(filter);
+      filter.connect(gain);
+      noise.start(now);
+      noise.stop(end);
+    }
+
+    const cue = {
+      stop: () => {
+        voice.onended = null;
+        voice.stop();
+        noise?.stop();
+        cue.disconnect();
+      },
+      disconnect: () => {
+        voice.disconnect();
+        noise?.disconnect();
+        filter?.disconnect();
+        gain.disconnect();
+        capture.cues.delete(cue);
+      },
+    };
+    capture.cues.add(cue);
+    voice.onended = cue.disconnect;
+    voice.start(now);
+    voice.stop(end);
+  }
+
+  stopCaptureAudio() {
+    const capture = this.captureAudio;
+    if (!capture) return;
+    for (const cue of capture.cues) cue.stop();
+    capture.mix.disconnect();
+    this.captureAudio = null;
+  }
+
   scream() {
     const t = this.now;
     for (const [f0, f1, type] of [[620, 1480, 'sawtooth'], [880, 1960, 'square']]) {
@@ -712,7 +783,7 @@ export class AudioEngine {
     bp.Q.value = 4;
     const g = this.ctx.createGain();
     this._env(g, t, 0.001, 0.12, 0.05);
-    src.connect(bp); bp.connect(g); g.connect(this.master);
+    src.connect(bp); bp.connect(g); g.connect(this.sceneMix);
     src.start(t); src.stop(t + 0.08);
   }
 

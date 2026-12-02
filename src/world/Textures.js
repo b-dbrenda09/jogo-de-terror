@@ -373,63 +373,6 @@ export function ghostSmokeTexture() {
   return new THREE.CanvasTexture(c);
 }
 
-export function ghostFaceDataURL() {
-  const c = makeCanvas(384, 384);
-  const ctx = c.getContext('2d');
-  const skin = ctx.createRadialGradient(150, 85, 18, 192, 171, 190);
-  skin.addColorStop(0, '#5b5759');
-  skin.addColorStop(0.48, '#303035');
-  skin.addColorStop(1, '#060608');
-  ctx.fillStyle = skin;
-  ctx.beginPath();
-  ctx.moveTo(72, 384);
-  ctx.bezierCurveTo(90, 323, 147, 325, 158, 282);
-  ctx.bezierCurveTo(105, 233, 106, 174, 106, 122);
-  ctx.bezierCurveTo(106, 66, 121, 32, 154, 29);
-  ctx.bezierCurveTo(172, 8, 216, 44, 238, 56);
-  ctx.bezierCurveTo(258, 80, 264, 123, 265, 151);
-  ctx.bezierCurveTo(284, 196, 247, 265, 227, 300);
-  ctx.bezierCurveTo(229, 342, 311, 332, 330, 384);
-  ctx.closePath();
-  ctx.fill();
-
-  for (const [x, y, angle] of [[148, 157, -0.19], [218, 166, 0.16]]) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(angle);
-    const socket = ctx.createRadialGradient(0, 0, 4, 0, 0, 32);
-    socket.addColorStop(0.3, '#08080b');
-    socket.addColorStop(1, 'rgba(8,8,11,0)');
-    ctx.fillStyle = socket;
-    ctx.fillRect(-32, -32, 64, 64);
-    ctx.strokeStyle = '#464146';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(-18, -9);
-    ctx.quadraticCurveTo(0, -20, 17, -9);
-    ctx.stroke();
-    ctx.fillStyle = '#a7abaa';
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 7, 2.2, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-  ctx.fillStyle = '#09070b';
-  ctx.beginPath();
-  ctx.moveTo(126, 203);
-  ctx.bezierCurveTo(151, 229, 203, 251, 244, 209);
-  ctx.bezierCurveTo(223, 266, 155, 251, 126, 203);
-  ctx.fill();
-  ctx.strokeStyle = '#625851';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(141, 217);
-  ctx.bezierCurveTo(168, 239, 207, 245, 235, 218);
-  ctx.stroke();
-  speckle(ctx, 0, 0, 384, 384, 1100, 0.12, true);
-  return c.toDataURL();
-}
-
 /** Dusty cobweb on a transparent plane. */
 export function cobweb() {
   const c = makeCanvas(256, 256);

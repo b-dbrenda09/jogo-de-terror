@@ -102,10 +102,21 @@
     }
     #prompt {
       position: absolute; bottom: 18%; left: 50%; transform: translateX(-50%);
-      font-size: 1.05rem; color: #cfc3ab; letter-spacing: 0.12em; text-shadow: 0 0 10px #000;
+      display: flex; align-items: center; gap: 8px; white-space: nowrap;
+      padding: 6px 10px; border-radius: 4px; background: rgba(10, 8, 7, 0.72);
+      font-size: 1rem; color: #fff; letter-spacing: 0.04em; text-shadow: 0 1px 4px #000;
+      opacity: 0; visibility: hidden; pointer-events: none;
+      transition: opacity 140ms ease, visibility 140ms;
     }
+    #prompt.visible { opacity: 1; visibility: visible; }
     #prompt kbd {
-      font-family: inherit; border: 1px solid #6b5f4d; padding: 1px 8px; border-radius: 3px; margin-right: 8px;
+      display: grid; place-items: center; width: 1.55em; height: 1.55em;
+      font-family: inherit; border: 1px solid #8e8270; border-radius: 3px;
+    }
+    #hud:has(~ #pause-screen:not(.hidden)) #prompt,
+    #hud:has(~ #note-overlay:not(.hidden)) #prompt { visibility: hidden; transition: none; }
+    @media (prefers-reduced-motion: reduce) {
+      #prompt { transition: none; }
     }
     #toast {
       position: absolute; bottom: 12%; left: 50%; transform: translateX(-50%);
@@ -154,18 +165,7 @@
     }
     #note-paper .close-hint { margin-top: 28px; font-size: 0.8rem; font-style: normal; color: #6b5c45; letter-spacing: 0.2em; text-align: center; }
 
-    /* ----- jumpscare ----- */
-    #scare-face {
-      z-index: 30; display: flex; align-items: center; justify-content: center; background: #000;
-    }
-    #scare-face img {
-      width: 70vmin; height: 70vmin; image-rendering: auto;
-      animation: lunge 0.5s cubic-bezier(0.1, 1.4, 0.4, 1) forwards, jitter 0.08s infinite;
-    }
-    @keyframes lunge { from { transform: scale(0.25); opacity: 0.4; } to { transform: scale(1.6); opacity: 1; } }
-    @keyframes jitter {
-      0% { translate: 0 0; } 25% { translate: -6px 4px; } 50% { translate: 5px -5px; } 75% { translate: -4px -3px; } 100% { translate: 4px 5px; }
-    }
+    #capture-fade { background: #000; opacity: 0; pointer-events: none; z-index: 24; }
 
     /* ----- end screens ----- */
     .end-screen {
@@ -215,7 +215,7 @@
     <div id="keys"></div>
     <div id="crosshair"></div>
     <div id="burn" class="hidden"><div id="burn-fill"></div></div>
-    <div id="prompt" class="hidden"></div>
+    <div id="prompt"><kbd>E</kbd><span id="prompt-action"></span></div>
     <div id="toast"></div>
     <div id="battery"><span>TORCH</span><div class="shell"><div id="battery-fill"></div></div></div>
   </div>
@@ -228,7 +228,7 @@
     </div>
   </div>
 
-  <div id="scare-face" class="overlay hidden"><img alt="" /></div>
+  <div id="capture-fade" class="overlay" aria-hidden="true"></div>
 
   <div id="death-screen" class="overlay end-screen hidden">
     <h1>It Found You</h1>
@@ -262,6 +262,7 @@
         </select>
       </label>
       <label><input id="show-fps" type="checkbox" /> Show FPS</label>
+      <label><input id="reduced-jumpscares" type="checkbox" /> Reduce capture jumpscare intensity</label>
     </div>
     <div class="controls">
       WASD — move&nbsp;&nbsp;·&nbsp;&nbsp;MOUSE — look&nbsp;&nbsp;·&nbsp;&nbsp;SHIFT — run<br/>

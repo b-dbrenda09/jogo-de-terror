@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ghostSmokeTexture } from '../world/Textures.js';
 import { BOUNDS } from '../world/House.js';
+import { AnomalyMaterial } from './CaptureFace.js';
 
 const CHASE_SPEED = 3.3;
 const STALK_SPEED = 1.25;
@@ -63,7 +64,7 @@ function buildArm(side, material) {
     [-1.04, 0.058 * side, 0.081, 0.041, 0.037], [-1.19, 0.046 * side, 0.118, 0.031, 0.027],
     [-1.35, 0.047 * side, 0.135, 0.053, 0.029], [-1.44, 0.058 * side, 0.157, 0.048, 0.024],
     [-1.49, 0.059 * side, 0.172, 0.012, 0.01],
-  ], 12, 2, 0x424043);
+  ], 12, 2, 0x494949);
   const parts = [sleeve];
   for (let finger = 0; finger < 5; finger++) {
     const thumb = finger === 0;
@@ -77,7 +78,7 @@ function buildArm(side, material) {
       [y - length * 0.5, x + spread, 0.193, 0.01, 0.012],
       [y - length * 0.78, x + spread * 1.18, 0.236, 0.008, 0.009],
       [y - length, x + spread * 0.96, 0.29, 0.002, 0.002],
-    ], 7, 1, 0x524e50));
+    ], 7, 1, 0x666666));
   }
   const geometry = mergeGeometries(parts);
   for (const part of parts) part.dispose();
@@ -110,42 +111,8 @@ function buildArm(side, material) {
   return { mesh, shoulder, elbow, wrist, side };
 }
 
-function grinGeometry(depthAt) {
-  const positions = [], colors = [], indices = [];
-  const sections = 20;
-  const rows = [0, 0.19, 0.37, 1];
-  const shadow = new THREE.Color(0x0d0b10);
-  const ridge = new THREE.Color(0x554c48);
-  for (let i = 0; i <= sections; i++) {
-    const u = i / sections * 2 - 1;
-    const x = 0.097 * u + 0.009;
-    const center = 0.096 + (u < 0 ? 0.049 : 0.061) * u * u + 0.004 * Math.sin(u * 7);
-    const width = 0.001 + 0.034 * Math.pow(1 - u * u, 0.65);
-    for (let row = 0; row < rows.length; row++) {
-      const y = center + width * (0.57 - rows[row]);
-      positions.push(x, y, depthAt(x, y) + 0.003);
-      const tooth = row === 1 ? (0.35 + 0.65 * (i % 2)) * (1 - Math.abs(u)) : 0;
-      colors.push(
-        THREE.MathUtils.lerp(shadow.r, ridge.r, tooth),
-        THREE.MathUtils.lerp(shadow.g, ridge.g, tooth),
-        THREE.MathUtils.lerp(shadow.b, ridge.b, tooth));
-      if (i < sections && row < rows.length - 1) {
-        const a = i * rows.length + row;
-        const b = a + rows.length;
-        indices.push(a, a + 1, b, b, a + 1, b + 1);
-      }
-    }
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
 export class Ghost {
-  constructor(scene, smokeCount = 50) {
+  constructor(scene, face, smokeCount = 50, lowDetail = false) {
     this.scene = scene;
     this.mode = 'hidden';   // hidden | apparition | stalk | chase | banished
     this.apparitionTimer = 0;
@@ -164,6 +131,8 @@ export class Ghost {
     this.banishCount = 0;
 
     this.spawn = new THREE.Vector3();
+    this.face = face.clone();
+    this.nearFaceDistance = lowDetail ? 2.4 : 3.6;
     this._build(smokeCount);
     this.group.visible = false;
     scene.add(this.group);
@@ -174,9 +143,9 @@ export class Ghost {
     this.figure = new THREE.Group();
     this.group.add(this.figure);
 
-    this.skin = new THREE.MeshStandardMaterial({
+    this.skin = new AnomalyMaterial({
       vertexColors: true, roughness: 0.86, metalness: 0.05, alphaHash: true,
-      emissive: 0x282731, emissiveIntensity: 0,
+      emissive: 0x303030, emissiveIntensity: 0,
     });
     const torso = organicSurface([
       [0.08, -0.07, -0.07, 0.05, 0.055], [0.35, -0.045, -0.08, 0.145, 0.11],
@@ -185,7 +154,7 @@ export class Ghost {
       [1.79, -0.014, 0.004, 0.226, 0.17], [2.04, -0.026, -0.028, 0.267, 0.187],
       [2.19, -0.009, -0.02, 0.336, 0.153], [2.29, 0.01, 0.03, 0.22, 0.127],
       [2.34, 0.018, 0.10, 0.09, 0.082], [2.44, 0.026, 0.145, 0.077, 0.071],
-    ], 20, 2, 0x38373b, (point, angle, progress) => {
+    ], 20, 2, 0x464646, (point, angle, progress) => {
       // Ragged folds taper into the silhouette, with uneven hem height.
       const hem = 1 - THREE.MathUtils.smoothstep(progress, 0.02, 0.46);
       point.y += hem * (0.32 + 0.27 * Math.sin(angle * 5) + 0.15 * Math.cos(angle * 7));
@@ -202,50 +171,10 @@ export class Ghost {
 
     this.head = new THREE.Group();
     this.head.position.set(0.025, 2.35, 0.135);
-    const skull = organicSurface([
-      [-0.025, 0, -0.03, 0.054, 0.062], [0.035, 0.018, 0.005, 0.068, 0.078],
-      [0.087, 0.023, 0.013, 0.095, 0.098], [0.155, 0.009, 0.002, 0.118, 0.106],
-      [0.227, -0.006, -0.006, 0.134, 0.124], [0.295, -0.019, -0.02, 0.137, 0.127],
-      [0.36, -0.033, -0.035, 0.104, 0.102], [0.412, -0.053, -0.04, 0.048, 0.063],
-      [0.432, -0.068, -0.048, 0.005, 0.006],
-    ], 40, 3, 0x352e34, (point, angle) => {
-      const front = Math.max(0, Math.sin(angle));
-      const x = Math.abs(point.x);
-      const eyeHeight = (point.x < 0 ? 0.225 : 0.213) + (x - 0.055) * 0.39;
-      const socket = Math.exp(-Math.pow((x - 0.055) / 0.044, 2)
-        - Math.pow((point.y - eyeHeight) / 0.024, 2)) * front;
-      const brow = Math.exp(-Math.pow((x - 0.054) / 0.051, 2)
-        - Math.pow((point.y - eyeHeight - 0.031) / 0.013, 2)) * front;
-      const bridge = Math.exp(-Math.pow((point.x + 0.008) / 0.018, 2)
-        - Math.pow((point.y - 0.18) / 0.055, 2)) * front;
-      const cheek = Math.exp(-Math.pow((x - 0.079) / 0.032, 2)
-        - Math.pow((point.y - 0.165) / 0.022, 2)) * front;
-      point.z += -0.066 * socket + 0.043 * brow + 0.026 * bridge + 0.024 * cheek;
-      return 0.88 - 0.76 * socket + 0.32 * brow + 0.2 * cheek;
-    });
-    const cheeks = new THREE.Mesh(skull, this.skin);
-    cheeks.receiveShadow = true;
-    this.head.add(cheeks);
-    const faceRay = new THREE.Raycaster();
-    faceRay.ray.direction.set(0, 0, -1);
-    const depthAt = (x, y) => {
-      faceRay.ray.origin.set(x, y, 0.5);
-      return faceRay.intersectObject(cheeks, false)[0]?.point.z ?? 0.065;
-    };
-    const grin = new THREE.Mesh(grinGeometry(depthAt), this.skin);
-    grin.receiveShadow = true;
-    this.head.add(grin);
+    this.distantHead = this.face.buildDistantHead();
+    this.head.add(this.face.head, this.distantHead);
+    this.face.head.visible = false;
 
-    this.eyeMaterial = new THREE.MeshBasicMaterial({ color: 0xb8bab9, transparent: true });
-    const eyeShape = new THREE.SphereGeometry(1, 8, 5);
-    for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(eyeShape, this.eyeMaterial);
-      const x = side * 0.055, y = side < 0 ? 0.225 : 0.213;
-      eye.position.set(x, y, depthAt(x, y) + 0.005);
-      eye.scale.set(0.013, 0.005, 0.006);
-      eye.rotation.z = side * 0.34;
-      this.head.add(eye);
-    }
     this.figure.add(this.head);
 
     const positions = new Float32Array(smokeCount * 3);
@@ -255,7 +184,7 @@ export class Ghost {
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
     geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.42, 0), 2);
     this.smoke = new THREE.Points(geometry, new THREE.PointsMaterial({
-      color: 0x242326, map: ghostSmokeTexture(), size: 0.22,
+      color: 0x282828, map: ghostSmokeTexture(), size: 0.22,
       transparent: true, opacity: 0.22, depthWrite: false,
     }));
     this.group.add(this.smoke);
@@ -271,32 +200,38 @@ export class Ghost {
 
     const breath = Math.sin(t * 1.7);
     const burn = THREE.MathUtils.smoothstep(this.burnMeter, 0, 1);
+    const glimpse = this.mode === 'apparition';
     const reach = this.engaged ? Math.max(0, 1 - distance / 4) : 0;
     this.figure.position.y = 0.027 * breath + this.motion * 0.024 * Math.sin(this.stride * 2);
-    this.figure.rotation.x = 0.035 + this.motion * 0.071 - burn * 0.14;
+    this.figure.rotation.x = 0.035 + this.motion * 0.071 - burn * 0.14 + (glimpse ? breath * 0.024 : 0);
     this.figure.rotation.z = Math.sin(t * 1.31) * 0.02 + Math.sin(this.stride) * this.motion * 0.035;
     this.head.rotation.set(
       0.15 - this.figure.rotation.x + Math.sin(t * 1.55) * 0.047 + burn * 0.19,
       Math.sin(t * 0.87) * 0.093 - Math.sin(turn) * 0.28,
-      -0.13 + Math.sin(t * 1.21) * 0.054 + burn * 0.17);
+      -0.07 + Math.sin(t * 1.21) * 0.048 + burn * 0.17);
 
     for (const { shoulder, elbow, wrist, side } of this.arms) {
       const swing = Math.sin(this.stride + (side < 0 ? 0 : Math.PI));
       shoulder.rotation.x = -0.11 - reach * 0.49 + swing * this.motion * 0.42 + burn * 0.23;
-      shoulder.rotation.z = side * (0.16 + reach * 0.075 + burn * 0.19);
+      shoulder.rotation.z = side * (glimpse ? -0.10 : 0.16 + reach * 0.075 + burn * 0.19);
       elbow.rotation.x = -0.17 - reach * 0.24 - Math.max(0, -swing) * this.motion * 0.25;
       wrist.rotation.z = side * (0.09 + Math.sin(t * 2.05 + side) * 0.067);
       wrist.rotation.x = Math.sin(this.stride + side) * this.motion * 0.14 + burn * 0.22;
     }
 
     if (this.mode === 'apparition') {
-      this.presence = 0.86 * THREE.MathUtils.smoothstep(this.apparitionTimer, 0, 0.42);
+      this.presence = THREE.MathUtils.smoothstep(this.apparitionTimer, 0, 0.42);
     } else {
       const targetPresence = this.visualFlicker ? 0.16 : 1;
       this.presence += (targetPresence - this.presence) * (1 - Math.exp(-16 * dt));
     }
     this.skin.opacity = this.presence * (1 - burn * 0.98);
-    this.eyeMaterial.opacity = this.presence * (0.73 - burn * 0.7);
+    this.face.setOpacity(this.skin.opacity);
+    const near = distance < this.nearFaceDistance;
+    this.face.head.visible = near;
+    this.distantHead.visible = !near;
+    if (near) this.face.animate(0.32 + Math.sin(t * 2.7) * 0.075 + reach * 0.1, 0.30);
+    else this.face.iris.color.setScalar(0.43);
     this.smoke.material.opacity = this.presence * (0.19 + burn * 0.25);
     const points = this.smoke.geometry.attributes.position;
     for (let i = 0; i < points.count; i++) {
@@ -318,7 +253,7 @@ export class Ghost {
     this.motion = 0;
     this.skin.emissiveIntensity = this.mode === 'apparition' ? 0.62 : 0;
     this.skin.opacity = 1;
-    this.eyeMaterial.opacity = 0.73;
+    this.face.setOpacity(1);
     this.smoke.material.opacity = 0.19;
     this.facingSpawn = true;
   }

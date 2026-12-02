@@ -139,7 +139,7 @@ export class House {
     this._buildTrimInstances();
     this._buildDoors();
     this._buildFurniture();
-    this._buildKeyOccluders();
+    this._buildInteractionOccluders();
     this._buildLights();
     this.electricLights = [...this.bulbs, ...this.windowLights];
     this._buildItems();
@@ -317,6 +317,10 @@ export class House {
     this.props.frontDoor.mesh.userData.interact = { type: 'frontdoor', door: this.props.frontDoor };
     this.doors.push(this.props.studyDoor, this.props.bedroomDoor, this.props.frontDoor);
     for (const d of this.doors) {
+      d.mesh.geometry.computeBoundingBox();
+      d.mesh.userData.interact.bounds = d.mesh.geometry.boundingBox;
+      d.interactionInverse = new THREE.Matrix4();
+      this._updateDoorInteraction(d);
       this.interactables.push(d.mesh);
       this.scareOccluders.push(d.mesh);
     }
@@ -509,7 +513,12 @@ export class House {
         legs(h - 0.065);
         if (kind === 'foyer table') {
           // Recess the centre of the top so the original note is visible.
-          part(0, 0.745, 0, w, 0.06, d);
+          const topHeight = 0.775;
+          part(0, topHeight - 0.03, 0, w, 0.06, d);
+          this.unitBox.computeBoundingBox();
+          const reachBounds = this.unitBox.boundingBox.clone();
+          reachBounds.max.y = topHeight / h - 0.5;
+          proxy.userData.interactionBounds = reachBounds;
           for (const side of [-1, 1]) {
             part(side * w * 0.41, h - 0.039, 0, w * 0.18, 0.078, d, trim);
           }
@@ -887,16 +896,23 @@ export class House {
     g.rotation.y = Math.random() * Math.PI;
     g.position.set(x, y + 0.035, z);
     if (this.batteryGlints) g.add(new THREE.PointLight(0x664433, 0.35, 1.1, 2));
-    for (const child of [body, cap, tip]) {
-      child.userData.interact = { type: 'battery', group: g };
-      this.interactables.push(child);
-    }
     this.scene.add(g);
+    this._addItemInteraction(g, { type: 'battery' });
+  }
+
+  _addItemInteraction(object, info) {
+    object.userData.interact = { ...info, bounds: new THREE.Box3().setFromObject(object) };
+    this.interactables.push(object);
+  }
+
+  _removeItemInteraction(object) {
+    const index = this.interactables.indexOf(object);
+    if (index !== -1) this.interactables.splice(index, 1);
+    this.scene.remove(object);
   }
 
   removeBattery(group) {
-    this.scene.remove(group);
-    this.interactables = this.interactables.filter(m => m.userData.interact?.group !== group);
+    this._removeItemInteraction(group);
     group.traverse((object) => {
       if (!object.isMesh) return;
       object.geometry.dispose();
@@ -922,6 +938,7 @@ export class House {
     g.add(glint);
     this.scene.add(g);
     this.keys.push(g);
+    this._addItemInteraction(g, { type: 'key' });
   }
 
   _note(x, y, z, text) {
@@ -929,16 +946,15 @@ export class House {
     mesh.rotation.x = -Math.PI / 2;
     mesh.rotation.z = (Math.random() - 0.5) * 0.8;
     mesh.position.set(x, y, z);
-    mesh.userData.interact = { type: 'note', text };
     this.scene.add(mesh);
-    this.interactables.push(mesh);
+    this._addItemInteraction(mesh, { type: 'note', text });
   }
 
   removeKey(group) {
     const index = this.keys.indexOf(group);
     if (index < 0) return false;
     this.keys.splice(index, 1);
-    this.scene.remove(group);
+    this._removeItemInteraction(group);
     group.traverse((object) => {
       if (object.isMesh) object.geometry.dispose();
     });
@@ -946,27 +962,30 @@ export class House {
     return true;
   }
 
-  _buildKeyOccluders() {
-    const moving = new Set(this.doors.map(door => door.mesh));
-    moving.add(this.props.kitchenChairOccluder);
-    this.keyOccluders = this.scareOccluders.map(mesh => {
-      mesh.geometry.computeBoundingBox();
+  _updateDoorInteraction(door) {
+    door.mesh.updateWorldMatrix(true, false);
+    door.interactionInverse.copy(door.mesh.matrixWorld).invert();
+  }
+
+  _buildInteractionOccluders() {
+    this.interactionOccluders = this.scareOccluders.map(mesh => {
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
       mesh.updateWorldMatrix(true, false);
       return {
         mesh,
-        bounds: mesh.geometry.boundingBox,
-        inverse: mesh.matrixWorld.clone().invert(),
-        moving: moving.has(mesh),
+        bounds: mesh.userData.interactionBounds ?? mesh.geometry.boundingBox,
+        inverse: mesh.userData.interact?.door?.interactionInverse ?? mesh.matrixWorld.clone().invert(),
       };
     });
-    this.keyPathRay = new THREE.Ray();
-    this.keyPathHit = new THREE.Vector3();
+    this.interactionRay = new THREE.Ray();
+    this.interactionHit = new THREE.Vector3();
   }
 
-  keyPathBlocked(origin, target) {
-    const ray = this.keyPathRay;
-    for (const { mesh, bounds, inverse, moving } of this.keyOccluders) {
-      if (moving) {
+  interactionPathBlocked(origin, target, object) {
+    const ray = this.interactionRay;
+    for (const { mesh, bounds, inverse } of this.interactionOccluders) {
+      if (mesh === object) continue;
+      if (mesh === this.props.kitchenChairOccluder) {
         mesh.updateWorldMatrix(true, false);
         inverse.copy(mesh.matrixWorld).invert();
       }
@@ -974,8 +993,8 @@ export class House {
       if (bounds.containsPoint(ray.origin)) return true;
       ray.direction.copy(target).applyMatrix4(inverse).sub(ray.origin);
       // The direction spans exactly one segment. Ignore hits past its endpoint.
-      if (ray.intersectBox(bounds, this.keyPathHit) &&
-          ray.origin.distanceToSquared(this.keyPathHit) <= ray.direction.lengthSq()) return true;
+      if (ray.intersectBox(bounds, this.interactionHit) &&
+          ray.origin.distanceToSquared(this.interactionHit) <= ray.direction.lengthSq()) return true;
     }
     return false;
   }
@@ -1025,7 +1044,11 @@ export class House {
   }
 
   update(dt, t) {
-    for (const d of this.doors) d.update(dt);
+    for (const d of this.doors) {
+      const angle = d.angle;
+      d.update(dt);
+      if (d.angle !== angle) this._updateDoorInteraction(d);
+    }
 
     // key shimmer
     for (const k of this.keys) {

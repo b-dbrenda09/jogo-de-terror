@@ -7,11 +7,14 @@ const status = document.getElementById('start-status');
 const settings = document.getElementById('graphics-settings');
 const quality = document.getElementById('graphics-quality');
 const showFPS = document.getElementById('show-fps');
+const reducedJumpscares = document.getElementById('reduced-jumpscares');
+reducedJumpscares.checked = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 try {
   const saved = JSON.parse(localStorage.getItem('bridge-horror-graphics'));
   if (saved && ['low', 'medium', 'high'].includes(saved.quality)) quality.value = saved.quality;
   showFPS.checked = saved?.showFPS === true;
+  if (typeof saved?.reducedJumpscares === 'boolean') reducedJumpscares.checked = saved.reducedJumpscares;
 } catch {
   // Storage can be unavailable in private or embedded browsers.
 }
@@ -19,7 +22,7 @@ try {
 settings.addEventListener('change', () => {
   try {
     localStorage.setItem('bridge-horror-graphics', JSON.stringify({
-      quality: quality.value, showFPS: showFPS.checked,
+      quality: quality.value, showFPS: showFPS.checked, reducedJumpscares: reducedJumpscares.checked,
     }));
   } catch {
     // The current controls also work without persistent storage.
@@ -33,7 +36,9 @@ button.addEventListener('click', () => {
   status.textContent = '';
 
   try {
-    game ??= new Game(canvas, { quality: quality.value, showFPS: showFPS.checked });
+    game ??= new Game(canvas, {
+      quality: quality.value, showFPS: showFPS.checked, reducedJumpscares: reducedJumpscares.checked,
+    });
     game._trace('start-click');
     game.start();
     title.classList.add('hidden');
