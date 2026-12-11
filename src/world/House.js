@@ -27,7 +27,7 @@ const WALL_DEFS = [
   { dir: 'x', at: -1, from: -10, to: 10, gaps: [[-7.9, -6.5], [-1.3, 0.1], [5.9, 7.3]] },
   { dir: 'z', at: -3, from: 2, to: 8, gaps: [[4.1, 5.5]] },
   { dir: 'z', at: 3, from: 2, to: 8, gaps: [[4.1, 5.5]] },
-  { dir: 'z', at: -4, from: -8, to: -1 },
+  { dir: 'z', at: -4, from: -8, to: -1, gaps: [[-5.75, -4.25]] },
   { dir: 'z', at: 3, from: -8, to: -1 },
 ];
 
@@ -130,6 +130,7 @@ export class House {
     this.props = {};
     this.flickerTime = 0;
     this.lightningTime = 0;
+    this.hallwayMood = 0;
     this.blackout = false;
     this.batteryGlints = batteryGlints;
     this.lowDetail = lowDetail;
@@ -325,6 +326,34 @@ export class House {
       this.interactables.push(d.mesh);
       this.scareOccluders.push(d.mesh);
     }
+    this._buildSecretPassage();
+  }
+
+  _buildSecretPassage() {
+    const width = 1.5;
+    const hingeZ = -5.75;
+    const wallX = -4;
+    const geometry = new THREE.BoxGeometry(WALL_T, 2.45, width);
+    const material = this._wallMaterial(width);
+    const uv = geometry.attributes.uv;
+    const offset = (wallX * 0.173 + hingeZ * 0.113 + 0.38) / material.map.repeat.x;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) + offset, uv.getY(i));
+
+    const group = new THREE.Group();
+    group.position.set(wallX, 0, hingeZ);
+    const panel = new THREE.Mesh(geometry, material);
+    panel.position.set(0, 1.225, width / 2);
+    panel.castShadow = panel.receiveShadow = true;
+    group.add(panel);
+    this.scene.add(group);
+
+    const collider = {
+      minX: wallX - WALL_T / 2 - 0.02, maxX: wallX + WALL_T / 2 + 0.02,
+      minZ: hingeZ, maxZ: hingeZ + width,
+    };
+    this.staticColliders.push(collider);
+    this.scareOccluders.push(panel);
+    this.secretPassage = { group, panel, collider, angle: 0, target: 0, passable: false };
   }
 
   /* ---------------- furniture ---------------- */
@@ -631,7 +660,9 @@ export class House {
     build('foyer table', 1.9, 7.35, 1, 0.85, 0.5, true, Math.PI);
     const clock = build('clock', -2, 7.4, 0.55, 2.6, 0.55, true, Math.PI);
     this._clockFace(clock.group);
-    build('hall table', 2.2, 1.62, 1.2, 0.85, 0.4, true, Math.PI);
+    const hallTable = build('hall table', 2.2, 1.62, 1.2, 0.85, 0.4, true, Math.PI);
+    this.props.hallTable = hallTable.group;
+    this.props.hallTableOccluder = hallTable.proxy;
 
     // Portraits
     this._portrait(-4.5, 1.7, -0.855, 0);
@@ -818,6 +849,7 @@ export class House {
 
     this._bulb(0, 2.62, 5.2, 0xffb377, 2.05);   // foyer
     this._bulb(0, 2.62, 0.5, 0xffc18c, 1.56);   // hallway
+    this.bulbs[1].userData.zone = 'hallway';
   }
 
   _bulb(x, y, z, color, intensity) {
@@ -980,6 +1012,9 @@ export class House {
     });
     this.interactionRay = new THREE.Ray();
     this.interactionHit = new THREE.Vector3();
+    if (this.secretPassage) {
+      this.secretPassage.occluder = this.interactionOccluders.find(item => item.mesh === this.secretPassage.panel);
+    }
   }
 
   interactionPathBlocked(origin, target, object) {
@@ -993,9 +1028,14 @@ export class House {
       ray.origin.copy(origin).applyMatrix4(inverse);
       if (bounds.containsPoint(ray.origin)) return true;
       ray.direction.copy(target).applyMatrix4(inverse).sub(ray.origin);
-      // The direction spans exactly one segment. Ignore hits past its endpoint.
-      if (ray.intersectBox(bounds, this.interactionHit) &&
-          ray.origin.distanceToSquared(this.interactionHit) <= ray.direction.lengthSq()) return true;
+      // Ray.intersectBox expects a normalized direction. Keep the transformed
+      // segment length so walls beyond the target do not block the interaction.
+      const segmentLengthSquared = ray.direction.lengthSq();
+      if (segmentLengthSquared > 0) {
+        ray.direction.normalize();
+        if (ray.intersectBox(bounds, this.interactionHit) &&
+            ray.origin.distanceToSquared(this.interactionHit) <= segmentLengthSquared + 1e-8) return true;
+      }
     }
     return false;
   }
@@ -1032,6 +1072,16 @@ export class House {
     return out;
   }
 
+  setHallwayMood(amount) {
+    this.hallwayMood = THREE.MathUtils.clamp(amount, 0, 1);
+  }
+
+  revealSecretPassage() {
+    if (!this.secretPassage || this.secretPassage.target > 0) return false;
+    this.secretPassage.target = Math.PI / 2;
+    return true;
+  }
+
   flickerAll(duration) { this.flickerTime = Math.max(this.flickerTime, duration); }
 
   /** Lightning outside the windows — works even during the blackout. */
@@ -1051,6 +1101,22 @@ export class House {
       if (d.angle !== angle) this._updateDoorInteraction(d);
     }
 
+    const passage = this.secretPassage;
+    if (passage && passage.angle !== passage.target) {
+      const delta = passage.target - passage.angle;
+      passage.angle += Math.sign(delta) * Math.min(Math.abs(delta), dt * 2.5);
+      passage.group.rotation.y = passage.angle;
+      passage.group.updateMatrixWorld(true);
+      const canPass = passage.angle >= 1.42;
+      if (canPass !== passage.passable) {
+        passage.passable = canPass;
+        const index = this.staticColliders.indexOf(passage.collider);
+        if (canPass && index !== -1) this.staticColliders.splice(index, 1);
+        else if (!canPass && index === -1) this.staticColliders.push(passage.collider);
+      }
+      if (passage.occluder) passage.occluder.inverse.copy(passage.panel.matrixWorld).invert();
+    }
+
     // key shimmer
     for (const k of this.keys) {
       k.rotation.y += dt * 1.2;
@@ -1061,13 +1127,15 @@ export class House {
     if (this.flickerTime > 0) {
       this.flickerTime -= dt;
       for (const l of this.electricLights) {
-        l.intensity = Math.random() < 0.45 ? 0 : l.userData.base * (0.3 + Math.random());
-        if (l.userData.mesh) l.userData.mesh.material.emissiveIntensity = l.intensity > 0 ? 1.4 : 0;
+        const scale = l.userData.zone === 'hallway' ? 1 - this.hallwayMood * 0.72 : 1;
+        l.intensity = Math.random() < 0.45 ? 0 : l.userData.base * scale * (0.3 + Math.random());
+        if (l.userData.mesh) l.userData.mesh.material.emissiveIntensity = l.intensity > 0 ? 1.4 * scale : 0;
       }
       if (this.flickerTime <= 0 && !this.blackout) {
         for (const l of this.electricLights) {
-          l.intensity = l.userData.base;
-          if (l.userData.mesh) l.userData.mesh.material.emissiveIntensity = 1.4;
+          const scale = l.userData.zone === 'hallway' ? 1 - this.hallwayMood * 0.72 : 1;
+          l.intensity = l.userData.base * scale;
+          if (l.userData.mesh) l.userData.mesh.material.emissiveIntensity = 1.4 * scale;
         }
       }
     } else if (!this.blackout) {
@@ -1075,7 +1143,9 @@ export class House {
       for (const b of this.bulbs) {
         b.userData.walk += dt;
         const n = Math.sin(b.userData.walk * 7.3) * Math.sin(b.userData.walk * 3.1 + 1.7);
-        b.intensity = b.userData.base * (0.82 + 0.18 * n) * (Math.random() < 0.003 ? 0.15 : 1);
+        const scale = b.userData.zone === 'hallway' ? 1 - this.hallwayMood * 0.72 : 1;
+        b.intensity = b.userData.base * scale * (0.82 + 0.18 * n) * (Math.random() < 0.003 ? 0.15 : 1);
+        if (b.userData.mesh) b.userData.mesh.material.emissiveIntensity = 1.4 * scale;
       }
     }
 

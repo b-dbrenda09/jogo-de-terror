@@ -28,7 +28,10 @@ export class ScareDirector {
     this.ambientTimer = 9 + Math.random() * 8; // first ambient event comes early
     this.lightningTimer = 14 + Math.random() * 14;
     this.stalkTimer = 10 + Math.random() * 8; // grace period after the 2nd key
+    this.dynamicTimer = 12 + Math.random() * 10;
     this.chairAnim = null;
+    this.corridorAnim = null;
+    this.doorDisturbance = null;
     this.time = 0;
     this.quietUntil = 0;
     this.nextApparition = 0;
@@ -50,27 +53,135 @@ export class ScareDirector {
     this.pathHit = new THREE.Vector3();
 
     game.dynamics.register('kitchen-chair-drag', {
-      duration: 0.9,
+      duration: 1.15,
+      cooldown: 24,
       start: (_context, house) => {
         const chair = house.props.kitchenChair;
         if (!chair) return;
+        const player = this.game.player.position;
+        const dx = chair.position.x - player.x;
+        const dz = chair.position.z - player.z;
+        const distance = Math.hypot(dx, dz);
+        if (distance < 1.55 || this._playerCanSeeObject(
+          chair.position.x, 0.55, chair.position.z, house.props.kitchenChairOccluder)) return;
+        const step = Math.min(0.34, Math.max(0.16, (distance - 1.2) * 0.12));
+        const from = chair.position.clone();
+        const rotation = chair.rotation.y;
         this.chairAnim = {
           mesh: chair,
-          from: chair.position.clone(),
-          to: chair.position.clone().add(new THREE.Vector3(-1.4, 0, 0.7)),
+          proxy: house.props.kitchenChairOccluder,
+          from,
+          to: from.clone().add(new THREE.Vector3(dx / distance * step, 0, dz / distance * step)),
+          rotation,
         };
       },
       update: (progress) => {
         const animation = this.chairAnim;
         if (!animation) return;
+        const p = animation.mesh.position;
+        if (this._playerCanSeeObject(p.x, 0.55, p.z, animation.proxy)) return;
         const eased = 1 - Math.pow(1 - progress, 3);
+        const player = this.game.player.position;
+        const nextX = THREE.MathUtils.lerp(animation.from.x, animation.to.x, eased);
+        const nextZ = THREE.MathUtils.lerp(animation.from.z, animation.to.z, eased);
+        if (Math.hypot(nextX - player.x, nextZ - player.z) < 1.25) return;
         animation.mesh.position.lerpVectors(animation.from, animation.to, eased);
-        animation.mesh.rotation.y = eased * 0.9;
+        animation.mesh.rotation.y = animation.rotation + eased * 0.12;
       },
       end: () => { this.chairAnim = null; },
     });
     game.dynamics.register('bedroom-door-slam', {
       start: (_context, house) => house.props.bedroomDoor.setOpen(false, 14),
+    });
+    game.dynamics.register('corridor-distortion', {
+      duration: 3.8,
+      cooldown: 22,
+      start: (_context, house) => {
+        const table = house.props.hallTable;
+        const player = this.game.player.position;
+        const safeToMove = table && Math.hypot(player.x - table.position.x, player.z - table.position.z) > 1.45 &&
+          !this._playerCanSeeObject(table.position.x, 0.65, table.position.z, house.props.hallTableOccluder);
+        this.corridorAnim = table ? {
+          table,
+          proxy: house.props.hallTableOccluder,
+          x: table.position.x,
+          sign: Math.random() < 0.5 ? -1 : 1,
+          safeToMove,
+        } : null;
+        this.game.audio.thump(0.18);
+      },
+      update: (progress, context, house) => {
+        const envelope = Math.sin(Math.PI * progress);
+        house.setHallwayMood(envelope * (context.anomalyNearby ? 0.82 : 0.58));
+        const motion = this.corridorAnim;
+        if (!motion?.safeToMove || this._playerCanSeeObject(
+          motion.table.position.x, 0.65, motion.table.position.z, motion.proxy)) return;
+        motion.table.position.x = motion.x + motion.sign * 0.055 * envelope;
+      },
+      end: (_context, house) => {
+        house.setHallwayMood(0);
+        if (this.corridorAnim) this.corridorAnim.table.position.x = this.corridorAnim.x;
+        this.corridorAnim = null;
+      },
+    });
+    game.dynamics.register('corridor-flicker', {
+      duration: 1.25,
+      cooldown: 10,
+      update: (progress, context, house) => {
+        const phase = progress * 8;
+        const strobe = Math.floor(phase) % 3 === 1 ? 0.9 : 0.28;
+        house.setHallwayMood(strobe * (context.anomalyNearby ? 1 : 0.75));
+      },
+      end: (_context, house) => house.setHallwayMood(0),
+    });
+    game.dynamics.register('supernatural-door', {
+      duration: 2.8,
+      cooldown: 20,
+      start: (context, house) => {
+        const player = context.playerPosition ?? this.game.player.position;
+        const candidates = [house.props.studyDoor, house.props.bedroomDoor].filter((door) => {
+          const x = door.hingeX + door.width / 2;
+          const z = door.wallZ;
+          return Math.hypot(player.x - x, player.z - z) > 3.2 &&
+            !this._playerCanSeeObject(x, 1.35, z, door.mesh);
+        });
+        if (!candidates.length) return;
+        const door = candidates[Math.floor(Math.random() * candidates.length)];
+        const originalTarget = door.target;
+        const forcedTarget = originalTarget < 0.5 ? door.openAngle : 0;
+        door.setOpen(forcedTarget > 0.5, 1.7);
+        this.doorDisturbance = { door, originalTarget, forcedTarget };
+        this.game.audio.doorCreak();
+      },
+      update: (_progress, context) => {
+        const event = this.doorDisturbance;
+        if (!event || Math.abs(event.door.target - event.forcedTarget) > 0.01) return;
+        const player = context.playerPosition ?? this.game.player.position;
+        const x = event.door.hingeX + event.door.width / 2;
+        if (Math.hypot(player.x - x, player.z - event.door.wallZ) < 2.9) {
+          event.door.setOpen(event.originalTarget > 0.5, 2.2);
+          this.doorDisturbance = null;
+        }
+      },
+      end: (context) => {
+        const event = this.doorDisturbance;
+        this.doorDisturbance = null;
+        if (!event || Math.abs(event.door.target - event.forcedTarget) > 0.01) return;
+        const player = context.playerPosition ?? this.game.player.position;
+        const x = event.door.hingeX + event.door.width / 2;
+        if (Math.hypot(player.x - x, player.z - event.door.wallZ) > 1.8) {
+          event.door.setOpen(event.originalTarget > 0.5, 1.8);
+        }
+      },
+    });
+    game.dynamics.register('reveal-secret-passage', {
+      once: true,
+      start: (_context, house) => {
+        if (house.revealSecretPassage()) {
+          this.game.audio.doorCreak();
+          this.game.audio.staticBurst(0.12);
+        }
+      },
     });
 
     this.triggers = [
@@ -125,8 +236,12 @@ export class ScareDirector {
     audio.stinger(0.8);
     // the chair drags itself away from the table
     if (house.props.kitchenChair) {
-      audio.chairScrape();
-      this.game.dynamics.trigger('kitchen-chair-drag');
+      const playerPosition = this.game.player.position;
+      const triggered = this.game.dynamics.trigger('kitchen-chair-drag', {
+        playerPosition,
+        anomalyNearby: this.game.ghost.distanceTo(playerPosition) < 6.5,
+      });
+      if (triggered && this.chairAnim) audio.chairScrape();
     }
   }
 
@@ -154,6 +269,7 @@ export class ScareDirector {
         audio.staticBurst(0.2);
         audio.stinger(0.8);
       }, null, 0, true);
+    this.game.dynamics.trigger('reveal-secret-passage');
   }
 
   _queueApparition(zone, positions, timeout, duration, cue, fallback = null, delay = 0, priority = false) {
@@ -175,6 +291,53 @@ export class ScareDirector {
     this.hits.length = 0;
     this.ray.intersectObjects(house.scareOccluders, false, this.hits);
     return this.hits.length === 0;
+  }
+
+  _playerCanSeeObject(x, y, z, target = null) {
+    const { camera, house } = this.game;
+    camera.updateMatrixWorld();
+    target?.updateWorldMatrix(true, false);
+    this.sample.set(x, y, z);
+    this.direction.subVectors(this.sample, camera.position);
+    const distance = this.direction.length();
+    if (distance < 0.01) return true;
+    camera.getWorldDirection(this.projected);
+    if (this.projected.dot(this.direction) / distance < 0.82) return false;
+
+    this.ray.set(camera.position, this.direction.multiplyScalar(1 / distance));
+    this.ray.near = 0;
+    this.ray.far = distance + 0.1;
+    this.hits.length = 0;
+    this.ray.intersectObjects(house.scareOccluders, false, this.hits);
+    return !this.hits.some(hit => hit.object !== target && hit.distance < distance - 0.18);
+  }
+
+  _updateDynamicHaunting(dt, playerPos) {
+    this.dynamicTimer -= dt;
+    if (this.dynamicTimer > 0) return;
+
+    const { game } = this;
+    const { ghost, dynamics, hud, chaseActive } = game;
+    const anomalyNearby = ghost.mode !== 'hidden' && ghost.mode !== 'banished' &&
+      ghost.distanceTo(playerPos) < 6.5;
+    this.dynamicTimer = anomalyNearby ? 8 + Math.random() * 7 : 17 + Math.random() * 15;
+    if (hud.noteOpen || dynamics.active.size > 0) return;
+
+    const context = { playerPosition: playerPos, anomalyNearby };
+    const inHallway = inZone(playerPos, ZONES.hallway);
+    const inKitchen = inZone(playerPos, ZONES.kitchen);
+    if (inHallway) {
+      const event = anomalyNearby && Math.random() < 0.48
+        ? 'corridor-flicker' : 'corridor-distortion';
+      if (dynamics.trigger(event, context)) return;
+    }
+
+    if (inKitchen && (!chaseActive || !anomalyNearby) && Math.random() < (anomalyNearby ? 0.68 : 0.22)) {
+      if (dynamics.trigger('kitchen-chair-drag', context)) return;
+    }
+
+    if (anomalyNearby && !chaseActive && dynamics.trigger('supernatural-door', context)) return;
+    if (inHallway) dynamics.trigger('corridor-flicker', context);
   }
 
   _findApparitionPosition(event) {
@@ -337,6 +500,7 @@ export class ScareDirector {
 
     this._maybeStartStalk(dt, playerPos);
     this._updateApparitions(playerPos);
+    this._updateDynamicHaunting(dt, playerPos);
 
     if (!this.game.chaseActive) {
       this.ambientTimer -= dt;

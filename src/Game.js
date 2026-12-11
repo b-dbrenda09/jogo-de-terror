@@ -17,7 +17,6 @@ const TOTAL_KEYS = 3;
 const CAPTURE_JUMPSCARE = 'capture-jumpscare';
 const INTERACTION_RANGE = 1.5;
 const INTERACTION_RANGE_SQUARED = INTERACTION_RANGE ** 2;
-const INTERACTION_SWITCH_MARGIN_SQUARED = 0.04;
 const BURN_RANGE = 10;       // how far the beam reaches him
 const BATTERY_REFILL = 45;
 const canvasOwner = new WeakMap();
@@ -43,7 +42,6 @@ export class Game {
     this.interactionTarget = null;
     this.interactionPoint = new THREE.Vector3();
     this.interactionOrigin = new THREE.Vector3();
-    this.interactionDirection = new THREE.Vector3();
     this.toGhost = new THREE.Vector3();
     this.viewDirection = new THREE.Vector3();
     this.shadowPosition = new THREE.Vector3(Infinity, 0, 0);
@@ -419,15 +417,12 @@ export class Game {
   }
 
   _nearbyTarget() {
-    const { position, beamDirection } = this.player;
+    const { position } = this.player;
     const feet = position.y - EYE_HEIGHT + 0.25;
     const point = this.interactionPoint;
     const origin = this.interactionOrigin;
-    const previous = this.interactionTarget;
     let nearest = null;
     let nearestDistance = Infinity;
-    let nearestAlignment = -Infinity;
-    let previousDistance = Infinity;
 
     for (const object of this.house.interactables) {
       const { type, bounds, door } = object.userData.interact;
@@ -441,10 +436,7 @@ export class Game {
       const distance = origin.distanceToSquared(point);
       if (distance > INTERACTION_RANGE_SQUARED) continue;
 
-      const tied = Math.abs(distance - nearestDistance) < 0.000001;
-      const alignment = this.interactionDirection.subVectors(point, position).normalize().dot(beamDirection);
-      const closer = tied ? alignment > nearestAlignment : distance < nearestDistance;
-      if (!closer && object !== previous) continue;
+      if (distance > nearestDistance) continue;
 
       // Reach down from eye height so the supporting tabletop stays below the segment.
       if (!door) {
@@ -452,16 +444,11 @@ export class Game {
         point.y = (bounds.min.y + bounds.max.y) / 2;
       }
       if (this.house.interactionPathBlocked(origin, point, object)) continue;
-      if (object === previous) previousDistance = distance;
-      if (!closer) continue;
       nearest = object;
       nearestDistance = distance;
-      nearestAlignment = alignment;
     }
 
-    // Keep the displayed target through tiny changes in distance between frames.
-    return previousDistance < Infinity && previousDistance <= nearestDistance + INTERACTION_SWITCH_MARGIN_SQUARED
-      ? previous : nearest;
+    return nearest;
   }
 
   _interactionLabel({ type, door }) {

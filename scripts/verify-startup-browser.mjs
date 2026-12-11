@@ -177,6 +177,60 @@ try {
       await delay(1500); await click('#resume-btn');
     }
     await waitFor('document.pointerLockElement===document.getElementById("game")&&testGame.player.enabled','No real pointer lock',10000);
+    if (scenario === 'dynamics') {
+      const checks = await evaluate(`(() => {
+        const g = testGame, h = g.house, d = g.dynamics, director = g.director;
+        const p = g.player, originalPosition = p.position.clone(), originalYaw = p.yaw;
+        const passage = h.secretPassage;
+        const closedCollider = h.staticColliders.includes(passage.collider);
+        director.studyKeyScare();
+        const revealTriggered = passage.target > 0;
+        for (let i = 0; i < 8; i++) h.update(0.1, i * 0.1);
+        const passageOpened = passage.passable && !h.staticColliders.includes(passage.collider);
+        const mainDoorsRemain = h.doors.length === 3 && Boolean(h.props.frontDoor);
+
+        p.position.set(0, 1.62, 0.5); p.yaw = 0; p.update(0, []);
+        const context = {playerPosition: p.position, anomalyNearby: true};
+        const table = h.props.hallTable, tableX = table.position.x;
+        const corridorStarted = d.trigger('corridor-distortion', context);
+        d.update(0.25, context);
+        const corridorShifted = h.hallwayMood > 0 && table.position.x !== tableX;
+        d.update(4, context);
+        const corridorRestored = h.hallwayMood === 0 && Math.abs(table.position.x - tableX) < 1e-8;
+        d.trigger('corridor-flicker', context); d.update(0.1, context);
+        const flickerLocalized = h.hallwayMood > 0;
+        d.update(2, context);
+        const flickerRestored = h.hallwayMood === 0;
+
+        p.position.set(6.5, 1.62, -1); p.yaw = 0; p.update(0, []);
+        const chair = h.props.kitchenChair, chairStart = chair.position.clone();
+        const chairMoved = d.trigger('kitchen-chair-drag', context);
+        d.update(0.55, context);
+        const chairShifted = chair.position.distanceTo(chairStart) > 0.02 &&
+          chair.position.distanceTo(p.position) > chairStart.distanceTo(p.position);
+
+        p.position.set(0, 1.62, 6.4); p.yaw = Math.PI; p.update(0, []);
+        const targets = [h.props.studyDoor.target, h.props.bedroomDoor.target];
+        const doorTriggered = d.trigger('supernatural-door', {playerPosition: p.position, anomalyNearby: true});
+        const doorChanged = g.director.doorDisturbance &&
+          g.director.doorDisturbance.door.target === g.director.doorDisturbance.forcedTarget;
+        d.update(3, {playerPosition: p.position, anomalyNearby: true});
+        const doorRestored = Math.abs(h.props.studyDoor.target - targets[0]) < 1e-8 &&
+          Math.abs(h.props.bedroomDoor.target - targets[1]) < 1e-8;
+        p.position.copy(originalPosition); p.yaw = originalYaw; p.update(0, h.getColliders());
+        return {closedCollider, revealTriggered, passageOpened, mainDoorsRemain, corridorStarted,
+          corridorShifted, corridorRestored, flickerLocalized, flickerRestored, chairMoved,
+          chairShifted, doorTriggered, doorChanged, doorRestored};
+      })()`);
+      for (const name of ['closedCollider', 'revealTriggered', 'passageOpened', 'mainDoorsRemain',
+        'corridorStarted', 'corridorShifted', 'corridorRestored', 'flickerLocalized', 'flickerRestored',
+        'chairMoved', 'chairShifted', 'doorTriggered', 'doorChanged', 'doorRestored']) {
+        assert.equal(checks[name], true, name);
+      }
+      assert.equal(errors.length, 0, JSON.stringify(errors));
+      console.log(JSON.stringify({scenario, checks}));
+      continue;
+    }
     let benchmark = null;
     if (process.env.BENCHMARK_PERFORMANCE === '1') benchmark = await evaluate(`new Promise(resolve => {
       const samples = [];
@@ -432,12 +486,12 @@ try {
           const tie = select(0, 4, a, b) === b;
           g.interactionTarget = a;
           p.z = 4.01;
-          const stable = g._nearbyTarget() === a;
+          const nearestAfterStep = g._nearbyTarget() === b;
           h.interactables = original;
           p.set(0, 1.62, 6.8);
           const start = performance.now();
           for (let i = 0; i < 3000; i++) g._nearbyTarget();
-          return {wall, door, furniture, closest, tie, stable, selectionMs: (performance.now() - start) / 3000};
+          return {wall, door, furniture, closest, tie, nearestAfterStep, selectionMs: (performance.now() - start) / 3000};
         } finally {
           h.interactables = original;
           p.copy(position);
@@ -445,7 +499,7 @@ try {
           g._updateInteraction();
         }
       })()`);
-      for (const name of ['wall', 'door', 'furniture', 'closest', 'tie', 'stable']) {
+      for (const name of ['wall', 'door', 'furniture', 'closest', 'tie', 'nearestAfterStep']) {
         assert.equal(checks[name], true, name);
       }
       assert.ok(checks.selectionMs < 1, 'Average proximity selection exceeded 1 ms');

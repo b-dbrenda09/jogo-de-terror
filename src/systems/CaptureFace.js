@@ -181,11 +181,11 @@ function stripGeometry(samples, sample) {
 
 function surfaceDetails(head, depth, skin, mark) {
   const globe = new THREE.SphereGeometry(1, 28, 18);
-  const sclera = new AnomalyMaterial({ color: 0x141414, roughness: 0.35 });
+  const sclera = new AnomalyMaterial({ color: 0x141414, roughness: 0.62 });
   const irisGeometry = globe.clone();
   const colors = [];
-  const glow = new THREE.Color(0xc6c6c6);
-  const dark = new THREE.Color(0x191919);
+  const glow = new THREE.Color(0x777777);
+  const dark = new THREE.Color(0x080808);
   const color = new THREE.Color();
   for (let i = 0; i < irisGeometry.attributes.position.count; i++) {
     const z = irisGeometry.attributes.position.getZ(i);
@@ -194,12 +194,29 @@ function surfaceDetails(head, depth, skin, mark) {
   }
   irisGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   const iris = new THREE.MeshBasicMaterial({ vertexColors: true, alphaHash: true });
+  const eyeCatchlight = new THREE.MeshBasicMaterial({ color: 0xf2f2f2, alphaHash: true });
+  const creaseMaterial = new AnomalyMaterial({
+    color: 0x555555, roughness: 0.96, side: THREE.DoubleSide,
+  });
   const stainPaths = [
     [[0.045, 0.236], [0.047, 0.212], [0.047, 0.193], [0.051, 0.174]],
     [[0.061, 0.234], [0.060, 0.220], [0.062, 0.197]],
     [[0.080, 0.235], [0.079, 0.218], [0.082, 0.207]],
     [[0.101, 0.243], [0.102, 0.220], [0.106, 0.194], [0.117, 0.183]],
   ];
+  const addCrease = (points, width) => {
+    const curve = new THREE.CatmullRomCurve3(points.map(([x, y]) => new THREE.Vector3(x, y, 0)));
+    const point = new THREE.Vector3(), tangent = new THREE.Vector3();
+    const geometry = stripGeometry(36, (t, edge) => {
+      curve.getPoint(t, point);
+      curve.getTangent(t, tangent);
+      const offset = (edge * 2 - 1) * width * (0.55 + 0.45 * Math.sin(Math.PI * t));
+      const x = point.x + tangent.y * offset;
+      const y = point.y - tangent.x * offset;
+      return [x, y, depth(x, y) + 0.0015];
+    });
+    head.add(new THREE.Mesh(geometry, creaseMaterial));
+  };
   for (const side of [-1, 1]) {
     const cx = side * EYE_X, cy = EYE_Y + cx * 0.034;
     const z = depth(cx, cy);
@@ -211,6 +228,22 @@ function surfaceDetails(head, depth, skin, mark) {
     detail.position.set(cx - side * 0.001, cy, z + 0.011);
     detail.scale.set(0.0135, 0.013, 0.0085);
     head.add(detail);
+
+    const reflection = new THREE.Mesh(globe, eyeCatchlight);
+    reflection.position.set(cx - side * 0.004, cy + 0.004, z + 0.019);
+    reflection.scale.set(0.0024, 0.0032, 0.0012);
+    head.add(reflection);
+
+    // Raised, slanted brow ridges deepen the eye sockets and keep the face
+    // threatening without relying on a painted expression.
+    const brow = stripGeometry(40, (t, edge) => {
+      const u = t * 2 - 1;
+      const x = cx + u * (0.034 + edge * 0.008);
+      const arch = Math.sqrt(Math.max(0, 1 - u * u));
+      const y = cy + 0.021 + u * side * 0.008 + arch * (0.004 + edge * 0.006);
+      return [x, y, depth(x, y) + 0.002 + arch * 0.004];
+    });
+    head.add(new THREE.Mesh(brow, skin));
 
     for (const lid of [-1, 1]) {
       const geometry = stripGeometry(32, (t, edge) => {
@@ -236,6 +269,17 @@ function surfaceDetails(head, depth, skin, mark) {
       head.add(new THREE.Mesh(stain, mark));
     }
 
+    // Fine folds under the eyes and beside the mouth break up the smooth
+    // surface with shallow, light-catching contours rather than graphic lines.
+    addCrease([
+      [cx - side * 0.027, cy - 0.019], [cx - side * 0.010, cy - 0.027],
+      [cx + side * 0.012, cy - 0.028], [cx + side * 0.028, cy - 0.019],
+    ], 0.0018);
+    addCrease([
+      [side * 0.031, 0.153], [side * 0.049, 0.148],
+      [side * 0.070, 0.137], [side * 0.087, 0.119],
+    ], 0.0017);
+
     const ear = new THREE.Mesh(globe, skin);
     ear.position.set(side * 0.138, 0.203, -0.006);
     ear.scale.set(0.015, 0.035, 0.018);
@@ -245,6 +289,19 @@ function surfaceDetails(head, depth, skin, mark) {
     concha.position.set(side * 0.144, 0.204, 0.009);
     concha.scale.set(0.006, 0.016, 0.003);
     head.add(concha);
+  }
+
+  // Small recessed nostrils make the sculpted nose read clearly in close-up.
+  const nostrilMaterial = new THREE.MeshBasicMaterial({
+    color: 0x101010, side: THREE.DoubleSide, alphaHash: true,
+  });
+  for (const side of [-1, 1]) {
+    const x = side * 0.014, y = 0.145;
+    const nostril = new THREE.Mesh(globe, nostrilMaterial);
+    nostril.position.set(x, y, depth(x, y) + 0.002);
+    nostril.scale.set(0.006, 0.0035, 0.0025);
+    nostril.rotation.z = side * -0.18;
+    head.add(nostril);
   }
   return iris;
 }
@@ -318,7 +375,9 @@ export class AnomalyMaterial extends THREE.MeshStandardMaterial {
 
   onBeforeCompile(shader) {
     shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
-      outgoingLight = vec3(dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722))) + diffuseColor.rgb * 0.22;
+      float anomalyLight = dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722));
+      float anomalyBase = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+      outgoingLight = vec3(anomalyLight + anomalyBase * 0.22);
       #include <opaque_fragment>
     `);
   }
