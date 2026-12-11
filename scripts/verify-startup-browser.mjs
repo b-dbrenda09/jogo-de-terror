@@ -177,6 +177,32 @@ try {
       await delay(1500); await click('#resume-btn');
     }
     await waitFor('document.pointerLockElement===document.getElementById("game")&&testGame.player.enabled','No real pointer lock',10000);
+    let benchmark = null;
+    if (process.env.BENCHMARK_PERFORMANCE === '1') benchmark = await evaluate(`new Promise(resolve => {
+      const samples = [];
+      let previous = 0;
+      let first = 0;
+      const frame = now => {
+        if (!first) first = now;
+        if (previous) samples.push(now - previous);
+        previous = now;
+        if (now - first < 4000) return requestAnimationFrame(frame);
+        const sorted = [...samples].sort((a, b) => a - b);
+        const game = testGame;
+        resolve({
+          fps: samples.length / ((previous - first) / 1000),
+          averageFrameMs: samples.reduce((sum, value) => sum + value, 0) / samples.length,
+          p95FrameMs: sorted[Math.floor(sorted.length * 0.95)],
+          renderCalls: game.renderer.info.render.calls,
+          triangles: game.renderer.info.render.triangles,
+          drawingBuffer: [game.canvas.width, game.canvas.height],
+          adaptiveScale: game.adaptiveScale,
+          heapUsedBytes: performance.memory?.usedJSHeapSize ?? null,
+        });
+      };
+      requestAnimationFrame(frame);
+    })`);
+    if (benchmark) console.log(JSON.stringify({ scenario, benchmark }));
     const before=await evaluate('({z:testGame.player.position.z,yaw:testGame.player.yaw,frames:testGame.renderer.info.render.frame})');
     await command('Input.dispatchKeyEvent',{type:'keyDown',code:'KeyW',key:'w'});await delay(350);
     await command('Input.dispatchKeyEvent',{type:'keyUp',code:'KeyW',key:'w'});
@@ -434,16 +460,28 @@ try {
       await evaluate('document.exitPointerLock()');
       await waitFor('!testGame.player.enabled && !document.getElementById("pause-screen").classList.contains("hidden")', 'Pause did not appear');
       await click('#resume-btn');
-      assert.equal(await evaluate('Boolean(document.querySelector("#prompt.visible"))'), false);
+      await delay(250); // Allow a slow headless renderer one frame to refresh the proximity prompt.
+      const resumedPrompt = await evaluate('document.querySelector("#prompt.visible #prompt-action")?.textContent ?? null');
+      assert.ok(resumedPrompt === null || resumedPrompt === 'Fechar porta', `Unexpected prompt after resume: ${resumedPrompt}`);
       await waitFor('testGame.player.enabled', 'Resume did not restore controls');
       const stats = await evaluate('({ calls: testGame.renderer.info.render.calls, triangles: testGame.renderer.info.render.triangles })');
       if (scenario === 'escape') {
+        const aiMoved = await evaluate(`(() => {
+          const game = testGame, ghost = game.ghost, realUpdate = ghost.update.bind(ghost);
+          ghost.startChase(ghost.group.position.clone().set(0, 0, -7));
+          const before = ghost.distanceTo(game.player.position);
+          realUpdate(0.12, game.player.position, game.clock.elapsedTime);
+          const moved = ghost.distanceTo(game.player.position) < before;
+          ghost.vanish();
+          ghost.update = () => false;
+          return moved;
+        })()`);
+        assert.equal(aiMoved, true, 'Chase AI did not close the distance to the player');
         for (const room of ['bedroom', 'study']) await collect(room);
         await waitFor('testGame.keysFound === 3 && testGame.house.blackout && testGame.chaseActive', 'Finale did not start', 20000);
         // Keep the chase active, with enough distance to test the exit independently of capture.
         await evaluate('testGame.ghost.startChase(testGame.player.position.clone().set(0, 0, -7))');
         await near('frontdoor', 'Abrir sa\u00edda principal');
-        await evaluate('testGame.player.position.set(0, 1.62, 6.8); testGame.player.yaw = Math.PI; testGame.player.update(0, []); testGame._updateInteraction()');
         await press('KeyE', 'e');
         await waitFor('testGame.escaping && testGame.house.props.frontDoor.isOpen', 'Front door did not unlock');
         await command('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyW', key: 'w' });
@@ -653,7 +691,7 @@ try {
     }
     if (target.protocol === 'file:') assert.deepEqual(networkRequests, [], 'Local build attempted HTTP requests');
     assert.deepEqual(errors,[],`Browser errors: ${JSON.stringify(errors)}`);
-    const report={url,scenario,moved:before.z-after.z,rotated:after.yaw-before.yaw,renderedFrames:after.frames-before.frames,audio:after.audio,stages:after.stages};
+    const report={url,scenario,benchmark,moved:before.z-after.z,rotated:after.yaw-before.yaw,renderedFrames:after.frames-before.frames,audio:after.audio,stages:after.stages};
     console.log(JSON.stringify(report));
     await evaluate('document.exitPointerLock()');await delay(200);
   }

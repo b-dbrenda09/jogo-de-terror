@@ -187,6 +187,7 @@ export class Ghost {
       color: 0x282828, map: ghostSmokeTexture(), size: 0.22,
       transparent: true, opacity: 0.22, depthWrite: false,
     }));
+    this.smokeUpdateTime = -Infinity;
     this.group.add(this.smoke);
   }
 
@@ -233,16 +234,22 @@ export class Ghost {
     if (near) this.face.animate(0.32 + Math.sin(t * 2.7) * 0.075 + reach * 0.1, 0.30);
     else this.face.iris.color.setScalar(0.43);
     this.smoke.material.opacity = this.presence * (0.19 + burn * 0.25);
-    const points = this.smoke.geometry.attributes.position;
-    for (let i = 0; i < points.count; i++) {
-      const u = this.smokePhase[2 * i], v = this.smokePhase[2 * i + 1];
-      const age = (u + t * (0.16 + v * 0.1)) % 1;
-      const a = v * Math.PI * 2 + age * 1.8;
-      const spread = 0.19 + age * (0.25 + burn * 0.48);
-      points.setXYZ(i, Math.cos(a) * spread, 0.18 + age * 2.42,
-        Math.sin(a) * spread - this.motion * age * 0.39);
+    if (t - this.smokeUpdateTime >= 1 / 30) {
+      this.smokeUpdateTime = t;
+      const points = this.smoke.geometry.attributes.position;
+      const positions = points.array;
+      for (let i = 0; i < points.count; i++) {
+        const u = this.smokePhase[2 * i], v = this.smokePhase[2 * i + 1];
+        const age = (u + t * (0.16 + v * 0.1)) % 1;
+        const a = v * Math.PI * 2 + age * 1.8;
+        const spread = 0.19 + age * (0.25 + burn * 0.48);
+        const offset = i * 3;
+        positions[offset] = Math.cos(a) * spread;
+        positions[offset + 1] = 0.18 + age * 2.42;
+        positions[offset + 2] = Math.sin(a) * spread - this.motion * age * 0.39;
+      }
+      points.needsUpdate = true;
     }
-    points.needsUpdate = true;
   }
 
   _resetPose() {

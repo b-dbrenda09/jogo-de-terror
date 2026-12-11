@@ -9,6 +9,7 @@ import { AudioEngine } from './systems/AudioEngine.js';
 import { CaptureFace } from './systems/CaptureFace.js';
 import { CaptureSequence } from './systems/CaptureSequence.js';
 import { Ghost } from './systems/Ghost.js';
+import { HouseDynamics } from './systems/HouseDynamics.js';
 import { ScareDirector } from './systems/ScareDirector.js';
 import { HUD } from './ui/HUD.js';
 
@@ -21,10 +22,13 @@ const BURN_RANGE = 10;       // how far the beam reaches him
 const BATTERY_REFILL = 45;
 const canvasOwner = new WeakMap();
 const GRAPHICS = {
-  low: { scale: 0.65, maxRatio: 0.75, pixels: 900000, shadowSize: 256, shadowInterval: 1 / 30, bloomScale: 0, dust: 64, smoke: 16, lowDetail: true },
-  medium: { scale: 0.82, maxRatio: 1.1, pixels: 1700000, shadowSize: 512, bloomScale: 0.5, dust: 144, smoke: 32 },
-  high: { scale: 1, maxRatio: 1.75, pixels: 3700000, shadowSize: 1024, bloomScale: 1, dust: 240, smoke: 50 },
+  low: { scale: 0.65, maxRatio: 0.75, pixels: 900000, shadowSize: 256, shadowInterval: 1 / 24, bloomScale: 0, dust: 64, smoke: 16, lowDetail: true },
+  medium: { scale: 0.82, maxRatio: 1.1, pixels: 1700000, shadowSize: 512, shadowInterval: 1 / 30, bloomScale: 0.5, dust: 144, smoke: 32 },
+  high: { scale: 1, maxRatio: 1.75, pixels: 3700000, shadowSize: 1024, shadowInterval: 1 / 30, bloomScale: 1, dust: 240, smoke: 50 },
 };
+const ADAPTIVE_MIN_SCALE = 0.64;
+const ADAPTIVE_SAMPLE_SECONDS = 3;
+const ADAPTIVE_COOLDOWN_SECONDS = 4;
 
 export class Game {
   constructor(canvas, { quality = 'medium', showFPS = false, reducedJumpscares = false } = {}) {
@@ -46,6 +50,11 @@ export class Game {
     this.shadowTarget = new THREE.Vector3();
     this.shadowChair = new THREE.Vector3();
     this.lastShadowUpdate = -Infinity;
+    this.adaptiveScale = 1;
+    this.adaptiveElapsed = 0;
+    this.adaptiveFrameTime = 0;
+    this.adaptiveFrames = 0;
+    this.adaptiveCooldown = 0;
     this.state = 'title';
     this.keysFound = 0;
     this.chaseActive = false;
@@ -80,6 +89,7 @@ export class Game {
     this._trace('monster');
     const face = new CaptureFace();
     this.ghost = new Ghost(this.scene, face, this.graphics.smoke, this.graphics.lowDetail);
+    this.dynamics = new HouseDynamics(this.house);
     this.director = new ScareDirector(this);
     this.capture = new CaptureSequence(face, this.reducedJumpscares);
 
@@ -119,7 +129,7 @@ export class Game {
     const width = window.innerWidth;
     const height = window.innerHeight;
     const ratio = Math.min(window.devicePixelRatio * this.graphics.scale,
-      this.graphics.maxRatio, Math.sqrt(this.graphics.pixels / (width * height)));
+      this.graphics.maxRatio, Math.sqrt(this.graphics.pixels / (width * height))) * this.adaptiveScale;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(ratio);
@@ -521,10 +531,19 @@ export class Game {
     const dt = Math.min(elapsed, 0.5);
     const t = this.clock.elapsedTime;
 
+    this._updateAdaptiveResolution(elapsed);
+
     this.house.update(dt, t);
 
     if (this.state === 'playing' && this.player.enabled) {
       this.player.update(dt, this.house.getColliders());
+      this.dynamics.update(dt, {
+        playerPosition: this.player.position,
+        anomalyPresent: this.ghost.mode !== 'hidden',
+        anomalyMode: this.ghost.mode,
+        keysFound: this.keysFound,
+        chaseActive: this.chaseActive,
+      });
       this.director.update(dt, this.player.position);
 
       const caught = this.ghost.update(dt, this.player.position, t);
@@ -565,6 +584,29 @@ export class Game {
     }
 
     this._render(elapsed);
+  }
+
+  _updateAdaptiveResolution(elapsed) {
+    if (this.state !== 'playing' || !this.player.enabled || !Number.isFinite(elapsed) || elapsed <= 0 || elapsed > 0.25) return;
+    this.adaptiveElapsed += elapsed;
+    this.adaptiveFrameTime += elapsed;
+    this.adaptiveFrames++;
+    this.adaptiveCooldown = Math.max(0, this.adaptiveCooldown - elapsed);
+    if (this.adaptiveElapsed < ADAPTIVE_SAMPLE_SECONDS || this.adaptiveCooldown > 0) return;
+
+    const averageFrameTime = this.adaptiveFrameTime / this.adaptiveFrames;
+    let nextScale = this.adaptiveScale;
+    if (averageFrameTime > 1 / 45) nextScale = Math.max(ADAPTIVE_MIN_SCALE, this.adaptiveScale - 0.08);
+    else if (averageFrameTime < 1 / 57) nextScale = Math.min(1, this.adaptiveScale + 0.04);
+
+    this.adaptiveElapsed = 0;
+    this.adaptiveFrameTime = 0;
+    this.adaptiveFrames = 0;
+    if (nextScale === this.adaptiveScale) return;
+
+    this.adaptiveScale = nextScale;
+    this.adaptiveCooldown = ADAPTIVE_COOLDOWN_SECONDS;
+    this._resize();
   }
 
   _render(elapsed) {
@@ -632,6 +674,8 @@ export class Game {
     clearTimeout(this.welcomeCreak);
     clearTimeout(this.welcomeThump);
     this.events.abort();
+    this.director?.dispose();
+    this.dynamics?.dispose();
     this.renderer?.setAnimationLoop(null); this.player?.dispose(); this.hud?.dispose();
     this.audio?.stopHeartbeat();
     this.audio?.stopChaseMusic();

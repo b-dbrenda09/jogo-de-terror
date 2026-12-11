@@ -133,6 +133,7 @@ export class House {
     this.blackout = false;
     this.batteryGlints = batteryGlints;
     this.lowDetail = lowDetail;
+    this.dustElapsed = 0;
 
     this.mats = this._materials();
     this._buildShell();
@@ -1106,14 +1107,21 @@ export class House {
       f.rotation.z = n * 0.18;
     }
 
-    // dust drift
-    const p = this.dust.geometry.attributes.position;
-    for (let i = 0; i < p.count; i++) {
-      let y = p.getY(i) - dt * 0.045;
-      if (y < 0.05) y = 2.8;
-      p.setY(i, y);
-      p.setX(i, p.getX(i) + Math.sin(t * 0.6 + i) * dt * 0.012);
+    // Dust is subtle; updating its buffer at 30 Hz is visually equivalent and
+    // halves per-frame CPU work and dynamic GPU uploads on 60 Hz displays.
+    this.dustElapsed += dt;
+    if (this.dustElapsed >= 1 / 30) {
+      const step = this.dustElapsed;
+      this.dustElapsed %= 1 / 30;
+      const attribute = this.dust.geometry.attributes.position;
+      const positions = attribute.array;
+      for (let i = 0; i < attribute.count; i++) {
+        const offset = i * 3;
+        const y = positions[offset + 1] - step * 0.045;
+        positions[offset + 1] = y < 0.05 ? 2.8 : y;
+        positions[offset] += Math.sin(t * 0.6 + i) * step * 0.012;
+      }
+      attribute.needsUpdate = true;
     }
-    p.needsUpdate = true;
   }
 }

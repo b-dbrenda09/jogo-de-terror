@@ -35,6 +35,8 @@ export class ScareDirector {
     this.nextViewCheck = 0;
     this.pending = [];
     this.activeApparition = null;
+    this.timers = new Set();
+    this.disposed = false;
     this.ray = new THREE.Raycaster();
     this.hits = [];
     this.sample = new THREE.Vector3();
@@ -47,6 +49,30 @@ export class ScareDirector {
     this.pathEnd = new THREE.Vector3();
     this.pathHit = new THREE.Vector3();
 
+    game.dynamics.register('kitchen-chair-drag', {
+      duration: 0.9,
+      start: (_context, house) => {
+        const chair = house.props.kitchenChair;
+        if (!chair) return;
+        this.chairAnim = {
+          mesh: chair,
+          from: chair.position.clone(),
+          to: chair.position.clone().add(new THREE.Vector3(-1.4, 0, 0.7)),
+        };
+      },
+      update: (progress) => {
+        const animation = this.chairAnim;
+        if (!animation) return;
+        const eased = 1 - Math.pow(1 - progress, 3);
+        animation.mesh.position.lerpVectors(animation.from, animation.to, eased);
+        animation.mesh.rotation.y = eased * 0.9;
+      },
+      end: () => { this.chairAnim = null; },
+    });
+    game.dynamics.register('bedroom-door-slam', {
+      start: (_context, house) => house.props.bedroomDoor.setOpen(false, 14),
+    });
+
     this.triggers = [
       { id: 'living', zone: ZONES.living, run: () => this._livingRoom() },
       { id: 'hallway', zone: ZONES.hallway, run: () => this._hallway() },
@@ -58,12 +84,31 @@ export class ScareDirector {
 
   /* ---------------- scripted one-shots ---------------- */
 
+  _later(callback, delay) {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      if (!this.disposed) callback();
+    }, delay);
+    this.timers.add(timer);
+    return timer;
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
+    this.pending.length = 0;
+    this.activeApparition = null;
+    this.chairAnim = null;
+  }
+
   _livingRoom() {
     const { audio } = this.game;
-    setTimeout(() => {
+    this._later(() => {
       if (this.game.state === 'playing') audio.thump(0.5);
     }, 700);
-    setTimeout(() => {
+    this._later(() => {
       if (this.game.state === 'playing') audio.whisper(-0.7);
     }, 1800);
   }
@@ -79,19 +124,17 @@ export class ScareDirector {
     this.quietUntil = this.time + 1.15;
     audio.stinger(0.8);
     // the chair drags itself away from the table
-    const chair = house.props.kitchenChair;
-    if (chair) {
+    if (house.props.kitchenChair) {
       audio.chairScrape();
-      this.chairAnim = { mesh: chair, t: 0, from: chair.position.clone(), to: chair.position.clone().add(new THREE.Vector3(-1.4, 0, 0.7)) };
+      this.game.dynamics.trigger('kitchen-chair-drag');
     }
   }
 
   _bedroomSlam() {
-    const { audio, house } = this.game;
+    const { audio } = this.game;
     this.quietUntil = this.time + 1;
-    const door = house.props.bedroomDoor;
-    door.setOpen(false, 14); // slam shut
-    setTimeout(() => {
+    this.game.dynamics.trigger('bedroom-door-slam');
+    this._later(() => {
       if (this.game.state === 'playing') audio.slam();
     }, 160);
   }
@@ -301,15 +344,6 @@ export class ScareDirector {
         this._ambientEvent();
         this.ambientTimer = 16 + Math.random() * 18;
       }
-    }
-
-    if (this.chairAnim) {
-      const a = this.chairAnim;
-      a.t = Math.min(1, a.t + dt / 0.9);
-      const ease = 1 - Math.pow(1 - a.t, 3);
-      a.mesh.position.lerpVectors(a.from, a.to, ease);
-      a.mesh.rotation.y = ease * 0.9;
-      if (a.t >= 1) this.chairAnim = null;
     }
   }
 }

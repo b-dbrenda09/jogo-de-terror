@@ -128,17 +128,21 @@ export class Player {
     this.wish.set(right * cos - forward * sin, 0, -forward * cos - right * sin);
     this.wish.normalize().multiplyScalar(speed);
 
-    // Keep each collision step small even on slow frames.
-    const steps = Math.max(1, Math.ceil(dt / (1 / 60)));
-    const stepTime = dt / steps;
-    const acceleration = 1 - Math.exp(-11 * stepTime);
     const startX = this.position.x, startZ = this.position.z;
-    for (let step = 0; step < steps; step++) {
-      this.velocity.lerp(this.wish, acceleration);
-      this.position.x += this.velocity.x * stepTime;
-      this._resolveCollisions(colliders, 'x');
-      this.position.z += this.velocity.z * stepTime;
-      this._resolveCollisions(colliders, 'z');
+    // While at rest there is no movement to resolve. This avoids scanning the
+    // entire house collider list on every frame, especially on slow devices.
+    if (this.wish.lengthSq() > 0.0001 || this.velocity.lengthSq() > 0.0001) {
+      // Keep each collision step small even on slow frames.
+      const steps = Math.max(1, Math.ceil(dt / (1 / 60)));
+      const stepTime = dt / steps;
+      const acceleration = 1 - Math.exp(-11 * stepTime);
+      for (let step = 0; step < steps; step++) {
+        this.velocity.lerp(this.wish, acceleration);
+        this.position.x += this.velocity.x * stepTime;
+        this._resolveCollisions(colliders, 'x');
+        this.position.z += this.velocity.z * stepTime;
+        this._resolveCollisions(colliders, 'z');
+      }
     }
 
     // --- footsteps (alternating stereo) ---
